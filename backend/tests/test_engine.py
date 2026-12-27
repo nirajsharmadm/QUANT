@@ -62,7 +62,7 @@ def test_black_scholes_greeks_and_iv_roundtrip() -> None:
 
 def test_risk_stress_signals_and_paper_broker() -> None:
     cfg = RiskConfig(initial_capital_inr=1_000_000.0)
-    data = FreeIndianMarketDataAdapter()
+    data = FreeIndianMarketDataAdapter(provider="synthetic")
     broker = PaperBroker(cfg, data.quotes)
     returns_df = data.get_returns()
     positions = broker.get_positions(data.quotes)
@@ -104,7 +104,7 @@ def test_risk_stress_signals_and_paper_broker() -> None:
 
 
 def test_optimizer_and_backtester() -> None:
-    data = FreeIndianMarketDataAdapter()
+    data = FreeIndianMarketDataAdapter(provider="synthetic")
     returns_df = data.get_returns()
     opt = optimize_portfolio(returns_df, TRADABLE_SYMBOLS[:8], method="max_sharpe", max_weight=0.30)
     total_w = sum(a["weight_pct"] for a in opt["allocations"])
@@ -114,3 +114,22 @@ def test_optimizer_and_backtester() -> None:
     assert bt["final_equity_inr"] > 0
     assert bt["total_costs_inr"] > 0
     assert len(bt["curve"]) > 10
+
+
+def test_live_broker_adapters_and_market_hours() -> None:
+    from app.adapters.live_brokers import get_broker_adapter, list_all_brokers_status
+    from app.core.market_hours import get_indian_market_status
+
+    brokers = list_all_brokers_status()
+    ids = {b["id"] for b in brokers}
+    assert {"paper", "kite", "dhan", "angel", "upstox", "fyers"}.issubset(ids)
+
+    kite = get_broker_adapter("kite")
+    assert kite is not None
+    ping = kite.ping()
+    assert ping["id"] == "kite"
+    assert "status" in ping
+
+    session = get_indian_market_status()
+    assert session["exchange"] == "NSE"
+    assert isinstance(session["is_open"], bool)

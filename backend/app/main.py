@@ -10,10 +10,11 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from app.adapters.broker_stubs import SUPPORTED_BROKERS
 from app.adapters.free_data import FreeIndianMarketDataAdapter
+from app.adapters.live_brokers import get_broker_adapter, list_all_brokers_status
 from app.adapters.paper_broker import PaperBroker
 from app.core.config import RiskConfig
+from app.core.market_hours import get_indian_market_status
 from app.core.models import (
     AlertItem,
     OrderStatus,
@@ -237,9 +238,30 @@ def get_ohlc(symbol: str, tail: int = 90) -> Dict[str, Any]:
     return {"symbol": sym, "bars": state.data.get_ohlc(sym, tail=tail)}
 
 
+@app.get("/api/data/status")
+def get_data_status() -> Dict[str, Any]:
+    return state.data.get_status()
+
+
+@app.post("/api/data/refresh")
+def refresh_market_data(period: str = "1y") -> Dict[str, Any]:
+    status = state.data.refresh_live_data(period=period)
+    return {"status": status, "dashboard": state.build_dashboard()}
+
+
 @app.get("/api/brokers")
 def get_brokers() -> Dict[str, Any]:
-    return {"brokers": SUPPORTED_BROKERS}
+    return {"brokers": list_all_brokers_status()}
+
+
+@app.get("/api/brokers/{broker_id}/status")
+def get_single_broker_status(broker_id: str) -> Dict[str, Any]:
+    if broker_id.lower() == "paper":
+        return {"id": "paper", "ok": True, "status": "ACTIVE", "message": "Paper execution engine active."}
+    adapter = get_broker_adapter(broker_id)
+    if not adapter:
+        raise HTTPException(status_code=404, detail=f"Unknown broker adapter '{broker_id}'")
+    return {"info": adapter.status_info(), "ping": adapter.ping()}
 
 
 @app.post("/api/orders")

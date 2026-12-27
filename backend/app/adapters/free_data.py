@@ -1,23 +1,27 @@
-"""Free Indian market data adapter with optional Yahoo Finance fetch and calibrated correlated simulation."""
+"""Free Indian market data adapter with live Yahoo Finance (NSE/BSE/VIX) and calibrated fallback."""
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List
+from typing import Any, Dict, List
+import logging
 import numpy as np
 import pandas as pd
 
 from app.adapters.base import MarketDataAdapter
+from app.core.market_hours import IST, get_indian_market_status
 from app.core.models import Quote
-from app.core.universe import UNIVERSE, UNIVERSE_BY_SYMBOL
+from app.core.universe import UNIVERSE
+
+logger = logging.getLogger(__name__)
 
 
 class FreeIndianMarketDataAdapter(MarketDataAdapter):
-    """Generates calibrated correlated NSE/ETF/Gold/Index OHLCV histories & live ticking quotes.
+    """Fetches real NSE/ETF/Gold/Index OHLCV histories & quotes from Yahoo Finance via yfinance.
 
-    Supports live Yahoo Finance bootstrapping when enabled and reachable, with seamless
-    fallback to a factor-correlated stochastic simulation calibrated to Indian equity vols,
-    betas, and sector correlations so the terminal works reliably offline or behind firewalls.
+    Falls back gracefully (per-symbol or globally) to a factor-correlated simulation calibrated
+    to Indian equity vols, betas, and sector correlations when offline, rate-limited, or when
+    provider='synthetic' (e.g., deterministic unit tests).
     """
 
     def __init__(self, provider: str = "auto", seed: int = 2026) -> None:
@@ -25,13 +29,22 @@ class FreeIndianMarketDataAdapter(MarketDataAdapter):
         self._rng = np.random.default_rng(seed)
         self.india_vix: float = 13.85
         self.source_label: str = "calibrated_nse_sim"
+        self.live_symbols: List[str] = []
+        self.simulated_symbols: List[str] = []
+        self.last_synced_ist: str | None = None
+        self.last_bar_date: str | None = None
+        self.last_error: str | None = None
         self.prices_df: pd.DataFrame = pd.DataFrame()
         self.ohlc_history: Dict[str, pd.DataFrame] = {}
         self.quotes: Dict[str, Quote] = {}
-        self._bootstrap_history(days=260)
 
-    def _bootstrap_history(self, days: int = 260) -> None:
-        # Generate trading day index ending today (skipping weekends)
+        # Always bootstrap calibrated fallback first so every symbol has clean complete history
+        self._bootstrap_synthetic(days=260)
+
+        if self.provider in ("auto", "yfinance"):
+            self.refresh_live_data(period="1y")
+
+    def _bootstrap_synthetic(self, days: int = 260) -> None:
         dates: List[pd.Timestamp] = []
         cursor = datetime.now(timezone.utc).date()
         while len(dates) < days:
@@ -41,9 +54,7 @@ class FreeIndianMarketDataAdapter(MarketDataAdapter):
         dates.reverse()
 
         n = len(dates)
-        # Shared macro/factor shocks so correlation matrix & beta are genuinely realistic
         mkt_shocks = self._rng.normal(0.0, 1.0, n)
-        # Add realistic gentle regime waves (mild bull -> pullback -> recovery)
         regime_wave = 0.0005 * np.sin(np.linspace(0, 3.2 * np.pi, n))
         rate_shocks = self._rng.normal(0.0, 1.0, n)
         it_shocks = self._rng.normal(0.0, 1.0, n)
@@ -73,9 +84,7 @@ class FreeIndianMarketDataAdapter(MarketDataAdapter):
                 idio_component = idio * (sigma_d * 0.65) + sec_shock * (sigma_d * 0.55)
                 rets = mu_d + regime_wave + beta_component + idio_component
 
-            # Clip extreme daily single-stock outliers to realistic NSE circuit bands
             rets = np.clip(rets, -0.09, 0.09)
-            # Re-anchor final price near realistic base_price so quotes feel familiar
             raw_path = np.exp(np.cumsum(rets))
             scale = spec.base_price / raw_path[-1]
             closes = np.round(raw_path * scale, 2)
@@ -103,10 +112,151 @@ class FreeIndianMarketDataAdapter(MarketDataAdapter):
                 volume=int(vols[-1]),
                 change=chg,
                 change_pct=round((chg / max(prev_c, 1e-9)) * 100.0, 2),
-                source=self.source_label,
+                source="calibrated_nse_sim",
             )
 
         self.prices_df = pd.DataFrame(close_map, index=dates)
+        self.live_symbols = []
+        self.simulated_symbols = [s.symbol for s in UNIVERSE]
+        self.last_bar_date = dates[-1].strftime("%Y-%m-%d")
+
+    def refresh_live_data(self, period: str = "1y") -> Dict[str, Any]:
+        """Batch-download real NSE/Index/ETF/India VIX data from Yahoo Finance via yfinance."""
+        try:
+            import yfinance as yf
+        except Exception as exc:
+            self.last_error = f"yfinance unavailable: {exc}"
+            self.source_label = "calibrated_nse_sim"
+            return self.get_status()
+
+        ticker_map = {spec.symbol: spec.yahoo_symbol for spec in UNIVERSE}
+        all_tickers = list(ticker_map.values()) + ["^INDIAVIX"]
+        try:
+            raw = yf.download(
+                tickers=all_tickers,
+                period=period,
+                interval="1d",
+                group_by="ticker",
+                auto_adjust=True,
+                progress=False,
+                threads=True,
+            )
+        except Exception as exc:
+            logger.warning("yfinance batch download failed: %s", exc)
+            self.last_error = str(exc)[:200]
+            self.source_label = "calibrated_nse_sim"
+            return self.get_status()
+
+        if raw is None or len(raw) == 0:
+            self.last_error = "Empty response from Yahoo Finance"
+            self.source_label = "calibrated_nse_sim"
+            return self.get_status()
+
+        # Extract India VIX if present
+        try:
+            if isinstance(raw.columns, pd.MultiIndex) and "^INDIAVIX" in raw.columns.get_level_values(0):
+                vix_s = raw["^INDIAVIX"]["Close"].dropna()
+                if len(vix_s) > 0:
+                    self.india_vix = round(float(vix_s.iloc[-1]), 2)
+        except Exception:
+            pass
+
+        live_syms: List[str] = []
+        sim_syms: List[str] = []
+        live_closes: Dict[str, pd.Series] = {}
+
+        for spec in UNIVERSE:
+            yt = spec.yahoo_symbol
+            try:
+                if isinstance(raw.columns, pd.MultiIndex):
+                    if yt not in raw.columns.get_level_values(0):
+                        sim_syms.append(spec.symbol)
+                        continue
+                    sub = raw[yt].dropna(subset=["Close"])
+                else:
+                    sub = raw.dropna(subset=["Close"])
+
+                if len(sub) < 40:
+                    sim_syms.append(spec.symbol)
+                    continue
+
+                # Normalize timezone-naive daily index
+                idx = pd.to_datetime(sub.index).tz_localize(None).normalize()
+                df = pd.DataFrame(
+                    {
+                        "open": sub["Open"].astype(float).to_numpy(),
+                        "high": sub["High"].astype(float).to_numpy(),
+                        "low": sub["Low"].astype(float).to_numpy(),
+                        "close": sub["Close"].astype(float).to_numpy(),
+                        "volume": sub["Volume"].fillna(0).astype(int).to_numpy(),
+                    },
+                    index=idx,
+                )
+                df = df[~df.index.duplicated(keep="last")].sort_index()
+                self.ohlc_history[spec.symbol] = df
+                live_closes[spec.symbol] = df["close"]
+
+                ltp = round(float(df["close"].iloc[-1]), 2)
+                prev_c = round(float(df["close"].iloc[-2]), 2) if len(df) >= 2 else ltp
+                chg = round(ltp - prev_c, 2)
+                self.quotes[spec.symbol] = Quote(
+                    symbol=spec.symbol,
+                    ltp=ltp,
+                    prev_close=prev_c,
+                    open=round(float(df["open"].iloc[-1]), 2),
+                    high=round(float(df["high"].iloc[-1]), 2),
+                    low=round(float(df["low"].iloc[-1]), 2),
+                    volume=int(df["volume"].iloc[-1]),
+                    change=chg,
+                    change_pct=round((chg / max(prev_c, 1e-9)) * 100.0, 2),
+                    source="yfinance_live",
+                )
+                live_syms.append(spec.symbol)
+            except Exception as exc:
+                logger.debug("Fallback for %s (%s): %s", spec.symbol, yt, exc)
+                sim_syms.append(spec.symbol)
+
+        if live_closes:
+            live_df = pd.DataFrame(live_closes).sort_index().ffill().bfill()
+            # Keep any simulated fallback symbols aligned to the live date index
+            for s in sim_syms:
+                if s in self.prices_df.columns:
+                    aligned = self.prices_df[s].reindex(live_df.index, method="nearest")
+                    live_df[s] = aligned.to_numpy()
+            ordered_cols = [spec.symbol for spec in UNIVERSE if spec.symbol in live_df.columns]
+            self.prices_df = live_df[ordered_cols]
+            self.last_bar_date = self.prices_df.index[-1].strftime("%Y-%m-%d")
+
+        self.live_symbols = live_syms
+        self.simulated_symbols = sim_syms
+        self.last_synced_ist = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
+
+        if len(live_syms) == len(UNIVERSE):
+            self.source_label = "yfinance_live"
+            self.last_error = None
+        elif len(live_syms) > 0:
+            self.source_label = "yfinance_partial"
+            self.last_error = None
+        else:
+            self.source_label = "calibrated_nse_sim"
+
+        return self.get_status()
+
+    def get_status(self) -> Dict[str, Any]:
+        return {
+            "provider": self.provider,
+            "source_label": self.source_label,
+            "live_count": len(self.live_symbols),
+            "simulated_count": len(self.simulated_symbols),
+            "total_symbols": len(UNIVERSE),
+            "live_symbols": self.live_symbols,
+            "simulated_symbols": self.simulated_symbols,
+            "india_vix": self.india_vix,
+            "last_synced_ist": self.last_synced_ist,
+            "last_bar_date": self.last_bar_date,
+            "last_error": self.last_error,
+            "market_session": get_indian_market_status(),
+        }
 
     def get_history(self, symbols: List[str], days: int = 260) -> pd.DataFrame:
         cols = [s for s in symbols if s in self.prices_df.columns]
@@ -119,10 +269,20 @@ class FreeIndianMarketDataAdapter(MarketDataAdapter):
         return {s: self.quotes[s] for s in symbols if s in self.quotes}
 
     def step_live_tick(self) -> Dict[str, Quote]:
-        """Advance quotes by one realistic market micro-tick with common market drift."""
+        """Advance quotes by one realistic market micro-tick around the latest anchor price.
+
+        When the NSE market is closed (weekend/after-hours) and real yfinance quotes are loaded,
+        keep real closing prices stable without drifting away from reality.
+        """
+        market = get_indian_market_status()
+        if not market["is_open"] and self.source_label in ("yfinance_live", "yfinance_partial"):
+            return dict(self.quotes)
+
         common_shock = float(self._rng.normal(0.0, 0.00055))
         now_iso = datetime.now(timezone.utc).isoformat()
-        self.india_vix = round(float(np.clip(self.india_vix - common_shock * 90.0 + self._rng.normal(0.0, 0.05), 10.2, 34.0)), 2)
+        self.india_vix = round(
+            float(np.clip(self.india_vix - common_shock * 90.0 + self._rng.normal(0.0, 0.05), 10.2, 34.0)), 2
+        )
 
         for spec in UNIVERSE:
             q = self.quotes[spec.symbol]
@@ -146,7 +306,7 @@ class FreeIndianMarketDataAdapter(MarketDataAdapter):
                 change=chg,
                 change_pct=round((chg / max(q.prev_close, 1e-9)) * 100.0, 2),
                 timestamp=now_iso,
-                source=self.source_label,
+                source=q.source,
             )
             self.quotes[spec.symbol] = new_q
             self.prices_df.iloc[-1, self.prices_df.columns.get_loc(spec.symbol)] = new_ltp

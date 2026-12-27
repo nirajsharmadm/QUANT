@@ -181,9 +181,33 @@ export interface BrokerInfo {
   id: string;
   name: string;
   status: string;
+  configured?: boolean;
   cost: string;
   env_vars: string;
+  missing_env_vars?: string[];
   notes: string;
+}
+
+export interface MarketSession {
+  exchange: string;
+  status: string;
+  label: string;
+  is_open: boolean;
+  ist_time: string;
+  weekday: string;
+}
+
+export interface DataStatus {
+  provider: string;
+  source_label: string;
+  live_count: number;
+  simulated_count: number;
+  total_symbols: number;
+  india_vix: number;
+  last_synced_ist: string | null;
+  last_bar_date: string | null;
+  last_error: string | null;
+  market_session: MarketSession;
 }
 
 export interface DashboardPayload {
@@ -203,6 +227,8 @@ export interface DashboardPayload {
   orders: Order[];
   alerts: { id: string; level: string; title: string; message: string; symbol?: string }[];
   brokers: BrokerInfo[];
+  data_status?: DataStatus;
+  market_session?: MarketSession;
 }
 
 export interface OptionChainRow {

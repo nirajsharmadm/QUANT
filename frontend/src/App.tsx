@@ -88,6 +88,7 @@ export default function App() {
 
   // Settings form state
   const [cfgDraft, setCfgDraft] = useState<RiskConfig | null>(null);
+  const [syncing, setSyncing] = useState(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -102,6 +103,27 @@ export default function App() {
     setCfgDraft((prev) => prev ?? json.config);
     setLoading(false);
   }, []);
+
+  const handleSyncLiveNSE = useCallback(async () => {
+    setSyncing(true);
+    try {
+      const res = await fetch('/api/data/refresh?period=1y', { method: 'POST' });
+      if (res.ok) {
+        const json = await res.json();
+        setData(json.dashboard);
+        const st = json.status;
+        showToast(
+          `Synced ${st.live_count}/${st.total_symbols} live NSE symbols (${st.source_label}, VIX ${st.india_vix})`
+        );
+      } else {
+        showToast('Live NSE sync failed — keeping cached data');
+      }
+    } catch {
+      showToast('Live NSE sync failed — check backend connectivity');
+    } finally {
+      setSyncing(false);
+    }
+  }, [showToast]);
 
   useEffect(() => {
     fetchDashboard().catch(() => setLoading(false));
@@ -337,13 +359,25 @@ export default function App() {
             <span className="status-dot" />
             {wsConnected ? 'LIVE STREAM' : 'POLLING'}
           </span>
-          <span className="status-chip">MODE: {data.mode.toUpperCase()}</span>
+          {data.market_session && (
+            <span className={`status-chip ${data.market_session.is_open ? 'live' : ''}`}>
+              {data.market_session.label.toUpperCase()}
+            </span>
+          )}
+          <span className="status-chip">
+            {data.data_status
+              ? `${data.data_status.live_count}/${data.data_status.total_symbols} LIVE NSE`
+              : data.data_source.toUpperCase()}
+          </span>
           <span className="status-chip">
             INDIA VIX <span className="mono" style={{ color: regime.india_vix > 18 ? 'var(--loss)' : 'var(--text-primary)' }}>{regime.india_vix.toFixed(2)}</span>
           </span>
           <span className={`status-chip ${risk.circuit_breaker_triggered ? 'loss' : 'live'}`}>
             {risk.circuit_breaker_triggered ? 'CIRCUIT BREAKER' : 'RISK GATE CLEAR'}
           </span>
+          <button id="btn-sync-nse" className="btn btn-sm" onClick={handleSyncLiveNSE} disabled={syncing}>
+            <RefreshCw size={12} /> {syncing ? 'Syncing...' : 'Sync Live NSE'}
+          </button>
           <span className="status-chip mono">{data.timestamp_ist}</span>
         </div>
       </header>
