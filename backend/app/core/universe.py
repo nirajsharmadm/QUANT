@@ -163,14 +163,14 @@ UNIVERSE: List[InstrumentSpec] = [
     ),
     InstrumentSpec(
         symbol="TMPV",
-        yahoo_symbol="TATAMOTORS.NS",
-        name="Tata Motors Ltd",
+        yahoo_symbol="TMPV.NS",
+        name="Tata Motors Passenger Vehicles",
         segment=Segment.EQ_DELIVERY,
         sector="Auto",
         beta_prior=1.35,
         annual_vol_prior=0.31,
         annual_drift_prior=0.165,
-        base_price=885.0,
+        base_price=250.0,
         factor_tilts={"market": 1.35, "momentum": 0.25, "quality": -0.05, "value": 0.35, "size": 0.10, "rates": -0.45},
     ),
     # Affordable & High-Liquidity ₹10,000-Starter-Friendly NSE Stocks

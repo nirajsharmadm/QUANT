@@ -99,6 +99,7 @@ class CostBreakdown(BaseModel):
     sebi_fee: float
     stamp_duty: float
     gst: float
+    dp_charges: float = 0.0
     slippage: float
     total_charges: float
     total_bps: float
@@ -171,6 +172,10 @@ class Signal(BaseModel):
     macd_hist: float = 0.0
     whatsapp_trigger: bool = False
     filter_reasons: List[str] = Field(default_factory=list)
+    earnings_days_away: Optional[int] = None
+    earnings_safe: bool = True
+    pe_ratio: Optional[float] = None
+    roe_pct: Optional[float] = None
     timestamp: str = Field(default_factory=utc_now_iso)
 
 

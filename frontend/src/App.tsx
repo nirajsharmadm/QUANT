@@ -17,7 +17,11 @@ import {
   TrendingUp,
   XCircle,
 } from 'lucide-react';
+import BrokerSafetyPanel from './components/BrokerSafetyPanel';
 import ChartsAndIndicators from './components/ChartsAndIndicators';
+import PinLockScreen from './components/PinLockScreen';
+import SevenGateBacktestPanel from './components/SevenGateBacktestPanel';
+import TradeJournalPanel from './components/TradeJournalPanel';
 import {
   Area,
   AreaChart,
@@ -74,6 +78,7 @@ export default function App() {
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [pinLocked, setPinLocked] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   // Options state
@@ -115,8 +120,14 @@ export default function App() {
 
   const fetchDashboard = useCallback(async () => {
     const res = await fetch('/api/dashboard');
+    if (res.status === 401) {
+      setPinLocked(true);
+      setLoading(false);
+      return;
+    }
     if (!res.ok) return;
     const json: DashboardPayload = await res.json();
+    setPinLocked(false);
     setData(json);
     setCfgDraft((prev) => prev ?? json.config);
     setLoading(false);
@@ -147,7 +158,8 @@ export default function App() {
     fetchDashboard().catch(() => setLoading(false));
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws/stream`;
+    const tok = sessionStorage.getItem('quant_token') || '';
+    const wsUrl = `${proto}//${window.location.host}/ws/stream${tok ? `?token=${encodeURIComponent(tok)}` : ''}`;
     let socket: WebSocket | null = null;
     try {
       socket = new WebSocket(wsUrl);
@@ -381,6 +393,18 @@ export default function App() {
       .sort((a, b) => b.weight - a.weight);
   }, [data]);
 
+  if (pinLocked) {
+    return (
+      <PinLockScreen
+        onUnlocked={() => {
+          setPinLocked(false);
+          setLoading(true);
+          fetchDashboard().catch(() => setLoading(false));
+        }}
+      />
+    );
+  }
+
   if (loading || !data) {
     return (
       <div style={{ display: 'grid', placeItems: 'center', minHeight: '100vh', color: 'var(--text-secondary)' }}>
@@ -489,6 +513,15 @@ export default function App() {
               Regime: <strong style={{ color: 'var(--text-primary)' }}>{regime.display_name}</strong>
             </div>
             <div>Target Exposure: <span className="mono">{regime.recommended_exposure_pct}%</span></div>
+            {data.iv_metrics && (
+              <div>IV Rank: <span className="mono">{data.iv_metrics.iv_rank}%</span> · Pct: <span className="mono">{data.iv_metrics.iv_percentile}%</span></div>
+            )}
+            {data.auto_scanner && (
+              <div>Auto-Scan: <span className="mono">{data.auto_scanner.enabled ? `ON (${data.auto_scanner.runs} runs)` : 'OFF'}</span></div>
+            )}
+            {data.us_session && (
+              <div>US Preview: <span className="mono">{data.us_session.is_open ? 'OPEN' : 'CLOSED'}</span></div>
+            )}
             <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 4 }}>
               Paper trading mode active. Not investment advice; markets carry risk.
             </div>
@@ -1331,6 +1364,11 @@ export default function App() {
                   )}
                 </div>
               </div>
+
+              <SevenGateBacktestPanel
+                symbols={data.signals.map((s) => s.symbol)}
+                onToast={showToast}
+              />
             </>
           )}
 
@@ -1613,6 +1651,17 @@ export default function App() {
                   </div>
                 )}
               </div>
+
+              <TradeJournalPanel
+                journalStats={data.journal_stats}
+                macroEvents={data.macro_events}
+              />
+
+              <BrokerSafetyPanel
+                symbols={data.signals.map((s) => s.symbol)}
+                safety={data.broker_safety}
+                onToast={showToast}
+              />
 
               <div className="panel">
                 <div className="panel-header">

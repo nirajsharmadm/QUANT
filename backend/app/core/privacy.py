@@ -1,10 +1,16 @@
-"""Privacy helpers for local-first QUANT terminal (optional PIN lock, secret masking)."""
+"""Privacy & local PIN-lock session token helpers (HMAC-SHA256, zero external deps)."""
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
+import secrets
 from typing import Dict
+
+
+# Ephemeral per-process signing secret (invalidates tokens on restart)
+_SESSION_SECRET = secrets.token_bytes(32)
 
 
 def get_configured_pin() -> str:
@@ -19,9 +25,27 @@ def verify_pin(candidate: str) -> bool:
     pin = get_configured_pin()
     if not pin:
         return True
-    return hashlib.sha256(candidate.strip().encode("utf-8")).digest() == hashlib.sha256(
-        pin.encode("utf-8")
-    ).digest()
+    return hmac.compare_digest(
+        hashlib.sha256(candidate.strip().encode("utf-8")).digest(),
+        hashlib.sha256(pin.encode("utf-8")).digest(),
+    )
+
+
+def issue_session_token() -> str:
+    pin = get_configured_pin()
+    if not pin:
+        return "open"
+    payload = f"quant-ok:{pin[:2]}"
+    return hmac.new(_SESSION_SECRET, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def verify_session_token(token: str) -> bool:
+    if not is_pin_enabled():
+        return True
+    if not token:
+        return False
+    expected = issue_session_token()
+    return hmac.compare_digest(token.strip(), expected)
 
 
 def mask_phone(phone: str) -> str:

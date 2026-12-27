@@ -3,45 +3,43 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
-from datetime import datetime, timezone, timedelta
+import threading
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.adapters.free_data import FreeIndianMarketDataAdapter
-from app.adapters.live_brokers import get_broker_adapter, list_all_brokers_status
-from app.adapters.paper_broker import PaperBroker
+from app.adapters.fundamentals import FundamentalsProvider
 from app.adapters.indian_costs import calculate_indian_costs
+from app.adapters.live_brokers import get_broker_adapter, get_live_safety_config, list_all_brokers_status
+from app.adapters.paper_broker import PaperBroker
 from app.core.alerts import AlertDispatcher, build_wa_me_link
 from app.core.config import RiskConfig
-from app.core.market_hours import get_indian_market_status
-from app.core.privacy import get_privacy_status, verify_pin
+from app.core.market_hours import get_indian_market_status, get_us_market_status
+from app.core.models import AlertItem, OrderStatus, OrderType, Segment, Side
+from app.core.privacy import get_privacy_status, is_pin_enabled, issue_session_token, verify_pin, verify_session_token
 from app.core.storage import QuantDatabase
-from app.core.models import (
-    AlertItem,
-    OrderStatus,
-    OrderType,
-    Segment,
-    Side,
-)
 from app.core.universe import GLOBAL_PREVIEW_UNIVERSE, TRADABLE_SYMBOLS, UNIVERSE_BY_SYMBOL
 from app.engine.backtest import run_backtest
+from app.engine.backtest_7gate import run_seven_gate_backtest
 from app.engine.exit_triggers import evaluate_exit_triggers
 from app.engine.greeks import build_option_chain_snapshot, compute_strategy_payoff
 from app.engine.indicators import compute_full_indicators, simulate_market_depth
+from app.engine.journal import compute_trade_journal_stats
+from app.engine.mtf import compute_mtf_confluence
 from app.engine.optimizer import optimize_portfolio
 from app.engine.regime import detect_market_regime
-from app.engine.risk import (
-    compute_correlation_matrix,
-    compute_portfolio_risk_snapshot,
-    run_stress_tests,
-)
+from app.engine.risk import compute_correlation_matrix, compute_portfolio_risk_snapshot, run_stress_tests
 from app.engine.scanner import run_intraday_scanner
 from app.engine.signals import generate_signals
 
@@ -50,26 +48,31 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 
 class TerminalState:
-    """Holds live runtime state backed by durable SQLite persistence."""
+    """Holds live runtime state backed by durable SQLite persistence & non-blocking live sync."""
 
-    def __init__(self, db: Optional[QuantDatabase] = None) -> None:
+    def __init__(self, db: Optional[QuantDatabase] = None, async_init: bool = True) -> None:
         self.db = db or QuantDatabase()
         self.alert_dispatcher = AlertDispatcher()
+        self.fundamentals = FundamentalsProvider()
         saved_cfg = self.db.load_config()
         self.config = saved_cfg or RiskConfig.from_env()
         if not saved_cfg:
             self.db.save_config(self.config)
-        self.data = FreeIndianMarketDataAdapter(provider=self.config.data_provider)
+        # Non-blocking background sync so QUANT.exe launches in < 1 second!
+        self.data = FreeIndianMarketDataAdapter(provider=self.config.data_provider, async_init=async_init)
         had_portfolio = self.db.has_portfolio()
         self.broker = PaperBroker(config=self.config, quotes=self.data.quotes, db=self.db)
         self.last_tick_at = datetime.now(IST).strftime("%H:%M:%S IST")
+        self.auto_scan_enabled = os.getenv("AUTO_SCAN_ENABLED", "true").lower() in ("1", "true", "yes")
+        self.auto_scan_interval_sec = max(60, int(os.getenv("AUTO_SCAN_INTERVAL_SEC", "180")))
+        self.auto_scan_runs = 0
+        self.last_auto_scan_ist: Optional[str] = None
         if not had_portfolio:
             self._seed_pending_proposals()
         if self.db.get_stats()["counts"]["signal_journal"] == 0:
             self.snapshot_signals_to_journal(limit=5)
 
     def _seed_pending_proposals(self) -> None:
-        """Stage top regime-aligned signals into the 1-click semi-automated queue on startup."""
         returns_df = self.data.get_returns()
         regime = detect_market_regime(returns_df, self.data.prices_df, self.data.india_vix)
         nav = self.broker.get_nav(self.data.quotes)
@@ -112,6 +115,57 @@ class TerminalState:
         )
         return self.db.log_signals(signals[:limit], regime.label)
 
+    def run_auto_scan_once(self) -> int:
+        """Local background scan: logs A+ signals & exit triggers to SQLite (no external spam)."""
+        returns_df = self.data.get_returns()
+        regime = detect_market_regime(returns_df, self.data.prices_df, self.data.india_vix)
+        positions = self.broker.get_positions(self.data.quotes)
+        risk, _ = compute_portfolio_risk_snapshot(
+            positions,
+            self.broker.cash_inr,
+            self.broker.realized_pnl_inr,
+            returns_df,
+            self.config,
+            self.broker.equity_curve,
+            self.broker.get_day_pnl(self.data.quotes),
+        )
+        signals = generate_signals(
+            self.data.prices_df,
+            self.data.ohlc_history,
+            self.data.quotes,
+            regime,
+            risk.nav_inr,
+            self.config,
+        )
+        exits = evaluate_exit_triggers(positions, self.data.ohlc_history)
+        logged = 0
+        now_ist = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
+        # Log critical/high exits locally (without touching WhatsApp as requested)
+        for tr in exits:
+            if tr.get("urgency") in ("CRITICAL", "HIGH"):
+                self.db.log_alert(
+                    {
+                        "fired_at_ist": now_ist,
+                        "level": "CRITICAL" if tr["urgency"] == "CRITICAL" else "WARNING",
+                        "category": "AUTO_EXIT",
+                        "title": f"{tr['trigger_type']} · {tr['symbol']}",
+                        "message": tr["message"],
+                        "symbol": tr["symbol"],
+                        "channels": "in_app",
+                        "delivered_ok": True,
+                        "wa_link": None,
+                    }
+                )
+                logged += 1
+        # Keep fresh A+ journal snapshot
+        top_a_plus = [s for s in signals if s.conviction_tier == "A+_TRIGGER"][:4]
+        if top_a_plus:
+            self.db.log_signals(top_a_plus, regime.label)
+            logged += len(top_a_plus)
+        self.auto_scan_runs += 1
+        self.last_auto_scan_ist = now_ist
+        return logged
+
     def build_dashboard(self) -> Dict[str, Any]:
         returns_df = self.data.get_returns()
         regime = detect_market_regime(returns_df, self.data.prices_df, self.data.india_vix)
@@ -136,6 +190,14 @@ class TerminalState:
             risk.nav_inr,
             self.config,
         )
+        # Attach cached fundamentals / Gate 8 earnings status without slowing down polls
+        for sig in signals:
+            fund = self.fundamentals.get_fundamentals(sig.symbol, allow_network=False)
+            sig.earnings_days_away = fund.get("earnings_days_away")
+            sig.earnings_safe = bool(fund.get("earnings_safe", True))
+            sig.pe_ratio = fund.get("pe_ratio")
+            sig.roe_pct = fund.get("roe_pct")
+
         corr_symbols = ["NIFTY50", "RELIANCE", "HDFCBANK", "ICICIBANK", "TCS", "LT", "SUNPHARMA", "GOLDBEES"]
         corr = compute_correlation_matrix(returns_df, corr_symbols)
 
@@ -150,13 +212,13 @@ class TerminalState:
                 )
             )
         for sig in signals[:3]:
-            if sig.action == "STRONG_BUY":
+            if sig.conviction_tier == "A+_TRIGGER":
                 alerts.append(
                     AlertItem(
                         id=f"ALT-{sig.symbol}",
                         level="OPPORTUNITY",
-                        title=f"Strong Buy Signal · {sig.symbol}",
-                        message=f"Score {sig.composite_score:.0f}/100 | R:R {sig.risk_reward:.1f}x | Entry ₹{sig.entry:,.2f} | SL ₹{sig.stop_loss:,.2f}",
+                        title=f"A+ Signal · {sig.symbol}",
+                        message=f"{sig.gates_passed}/{sig.gates_total} Gates | EV +₹{sig.expected_value_inr:,.0f} | Entry ₹{sig.entry:,.2f}",
                         symbol=sig.symbol,
                     )
                 )
@@ -165,8 +227,8 @@ class TerminalState:
             {"idx": i + 1, "nav_inr": round(val, 2)}
             for i, val in enumerate(self.broker.equity_curve[-60:])
         ]
-
         pending_orders = [o for o in self.broker.orders if o.status == OrderStatus.PENDING_APPROVAL]
+        exit_triggers = evaluate_exit_triggers(positions, self.data.ohlc_history)
         return {
             "timestamp_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST"),
             "data_source": self.data.source_label,
@@ -177,6 +239,7 @@ class TerminalState:
             "positions": [p.model_dump() for p in positions],
             "quotes": {k: v.model_dump() for k, v in self.data.quotes.items()},
             "signals": [s.model_dump() for s in signals],
+            "exit_triggers": exit_triggers,
             "stress_tests": [st.model_dump() for st in stress],
             "correlation": corr,
             "equity_curve": eq_series,
@@ -184,21 +247,62 @@ class TerminalState:
             "orders": [o.model_dump() for o in self.broker.orders[:50]],
             "alerts": [a.model_dump() for a in alerts],
             "brokers": list_all_brokers_status(),
+            "broker_safety": get_live_safety_config(),
             "data_status": self.data.get_status(),
+            "iv_metrics": self.data.get_iv_metrics(),
             "market_session": get_indian_market_status(),
+            "us_session": get_us_market_status(),
+            "macro_events": self.fundamentals.get_macro_events(),
             "storage": self.db.get_stats(),
             "signal_journal": self.db.load_signal_journal(limit=25),
+            "journal_stats": compute_trade_journal_stats(self.broker.orders),
             "alert_status": self.alert_dispatcher.get_status(),
             "alert_history": self.db.load_alert_history(limit=25),
+            "auto_scanner": {
+                "enabled": self.auto_scan_enabled,
+                "interval_sec": self.auto_scan_interval_sec,
+                "runs": self.auto_scan_runs,
+                "last_run_ist": self.last_auto_scan_ist,
+            },
+            "privacy": get_privacy_status(),
+            "global_preview": GLOBAL_PREVIEW_UNIVERSE,
         }
 
 
-state = TerminalState()
+state = TerminalState(async_init=True)
+_stop_event = threading.Event()
+
+
+def _auto_scanner_worker() -> None:
+    # Wait briefly for initial non-blocking sync
+    if _stop_event.wait(12.0):
+        return
+    while not _stop_event.is_set():
+        if state.auto_scan_enabled:
+            try:
+                if get_indian_market_status()["is_open"]:
+                    state.data.refresh_live_data(period="1y")
+                state.run_auto_scan_once()
+            except Exception:
+                pass
+        if _stop_event.wait(state.auto_scan_interval_sec):
+            return
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    _stop_event.clear()
+    worker = threading.Thread(target=_auto_scanner_worker, daemon=True)
+    worker.start()
+    yield
+    _stop_event.set()
+
 
 app = FastAPI(
     title="QUANT — Indian Market Quant Trading Terminal",
-    version="0.1.0",
-    description="Aladdin-inspired institutional risk analytics, multi-factor signals, F&O Greeks, backtesting & paper execution for Indian markets.",
+    version="0.2.0",
+    description="Aladdin-inspired institutional risk analytics, 25+ indicators, 7-gate profit filter, F&O Greeks, 3-5Y backtesting & paper execution.",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -210,6 +314,21 @@ app.add_middleware(
 )
 
 
+_PUBLIC_PATHS = {"/api/health", "/api/privacy/status", "/api/privacy/verify-pin"}
+
+
+@app.middleware("http")
+async def pin_auth_middleware(request: Request, call_next):
+    """Enforce optional QUANT_ACCESS_PIN across all /api/* routes when configured."""
+    path = request.url.path
+    if is_pin_enabled() and path.startswith("/api/") and path not in _PUBLIC_PATHS:
+        token = request.headers.get("X-Quant-Token", "")
+        if not verify_session_token(token):
+            return JSONResponse(status_code=401, content={"detail": "PIN required", "pin_required": True})
+    return await call_next(request)
+
+
+# --- Request Models ---
 class StageOrderRequest(BaseModel):
     symbol: str
     side: Side = Side.BUY
@@ -251,14 +370,63 @@ class BacktestRequest(BaseModel):
     top_n: int = Field(default=4, ge=2, le=10)
 
 
+class SevenGateBacktestRequest(BaseModel):
+    symbol: str = "RELIANCE"
+    period: str = "3y"
+    initial_capital_inr: float = Field(default=10_000.0, ge=1000.0)
+    risk_per_trade_pct: float = Field(default=1.5, ge=0.25, le=5.0)
+    min_gates: int = Field(default=5, ge=3, le=6)
+    include_dp_charge: bool = True
+    market: str = "IN"
+
+
+class DryRunOrderRequest(BaseModel):
+    broker_id: str = "dhan"
+    symbol: str = "TATASTEEL"
+    side: Side = Side.BUY
+    quantity: int = Field(default=10, gt=0)
+    price: Optional[float] = None
+
+
+class PinVerifyRequest(BaseModel):
+    pin: str = ""
+
+
+# --- Core Endpoints ---
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
-    return {"status": "ok", "service": "QUANT", "mode": state.config.mode, "time_ist": datetime.now(IST).isoformat()}
+    return {
+        "status": "ok",
+        "service": "QUANT",
+        "mode": state.config.mode,
+        "pin_required": is_pin_enabled(),
+        "time_ist": datetime.now(IST).isoformat(),
+    }
+
+
+@app.get("/api/privacy/status")
+def get_privacy() -> Dict[str, Any]:
+    return get_privacy_status()
+
+
+@app.post("/api/privacy/verify-pin")
+def verify_privacy_pin(req: PinVerifyRequest) -> Dict[str, Any]:
+    valid = verify_pin(req.pin)
+    return {
+        "valid": valid,
+        "token": issue_session_token() if valid else None,
+        "status": get_privacy_status(),
+    }
 
 
 @app.get("/api/dashboard")
 def get_dashboard() -> Dict[str, Any]:
     return state.build_dashboard()
+
+
+@app.get("/api/market/sessions")
+def get_market_sessions() -> Dict[str, Any]:
+    return {"IN": get_indian_market_status(), "US": get_us_market_status()}
 
 
 @app.get("/api/quotes")
@@ -278,6 +446,14 @@ def get_ohlc(symbol: str, tail: int = 90) -> Dict[str, Any]:
     return {"symbol": sym, "bars": state.data.get_ohlc(sym, tail=tail)}
 
 
+@app.get("/api/intraday/{symbol}")
+def get_intraday(symbol: str, interval: str = "15m", period: str = "5d") -> Dict[str, Any]:
+    sym = symbol.upper()
+    if sym not in UNIVERSE_BY_SYMBOL:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol {sym}")
+    return state.data.fetch_intraday_ohlc(sym, interval=interval, period=period)
+
+
 @app.get("/api/data/status")
 def get_data_status() -> Dict[str, Any]:
     return state.data.get_status()
@@ -290,6 +466,22 @@ def refresh_market_data(period: str = "1y") -> Dict[str, Any]:
     return {"status": status, "dashboard": state.build_dashboard()}
 
 
+@app.get("/api/scanner/status")
+def get_auto_scanner_status() -> Dict[str, Any]:
+    return {
+        "enabled": state.auto_scan_enabled,
+        "interval_sec": state.auto_scan_interval_sec,
+        "runs": state.auto_scan_runs,
+        "last_run_ist": state.last_auto_scan_ist,
+    }
+
+
+@app.post("/api/scanner/run-now")
+def trigger_auto_scan_now() -> Dict[str, Any]:
+    logged = state.run_auto_scan_once()
+    return {"logged": logged, "dashboard": state.build_dashboard()}
+
+
 @app.get("/api/storage/stats")
 def get_storage_stats() -> Dict[str, Any]:
     return state.db.get_stats()
@@ -298,6 +490,11 @@ def get_storage_stats() -> Dict[str, Any]:
 @app.get("/api/signals/journal")
 def get_signal_journal(limit: int = 40) -> Dict[str, Any]:
     return {"entries": state.db.load_signal_journal(limit=max(1, min(limit, 200)))}
+
+
+@app.get("/api/journal/performance")
+def get_journal_performance() -> Dict[str, Any]:
+    return compute_trade_journal_stats(state.broker.orders)
 
 
 @app.post("/api/signals/journal/snapshot")
@@ -313,6 +510,7 @@ def reset_paper_account() -> Dict[str, Any]:
     return {"status": "reset", "dashboard": state.build_dashboard()}
 
 
+# --- Alerts ---
 @app.get("/api/alerts/status")
 def get_alerts_status() -> Dict[str, Any]:
     return state.alert_dispatcher.get_status()
@@ -355,13 +553,13 @@ def evaluate_alerts(force: bool = True) -> Dict[str, Any]:
 @app.post("/api/alerts/test")
 def send_test_alert() -> Dict[str, Any]:
     now_ist = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
-    title = "QUANT WhatsApp-First Test Alert (₹0 Stack)"
-    msg = "WhatsApp trigger pipeline verified! Add WHATSAPP_NUMBERS + CALLMEBOT_API_KEY (free) in .env next to QUANT.exe for instant automatic delivery."
+    title = "QUANT Test Alert (₹0 Free Stack)"
+    msg = "Alert pipeline verified locally in SQLite."
     delivery = state.alert_dispatcher.dispatch(title, msg, level="INFO")
     record = {
         "fired_at_ist": now_ist,
         "level": "INFO",
-        "category": "WHATSAPP_TEST",
+        "category": "TEST",
         "title": title,
         "message": msg,
         "symbol": None,
@@ -394,6 +592,7 @@ def get_signal_wa_link(symbol: str) -> Dict[str, Any]:
     return {"symbol": sym, "text": text, "wa_link": build_wa_me_link(text)}
 
 
+# --- Indicators, Fundamentals, MTF, Depth, Costs ---
 @app.get("/api/indicators/{symbol}")
 def get_symbol_indicators(symbol: str, tail: int = 90) -> Dict[str, Any]:
     sym = symbol.upper()
@@ -408,6 +607,30 @@ def get_symbol_indicators(symbol: str, tail: int = 90) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/api/fundamentals/{symbol}")
+def get_symbol_fundamentals(symbol: str) -> Dict[str, Any]:
+    sym = symbol.upper()
+    if sym not in UNIVERSE_BY_SYMBOL:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol {sym}")
+    return state.fundamentals.get_fundamentals(sym, allow_network=True)
+
+
+@app.get("/api/macro/events")
+def get_macro_events() -> Dict[str, Any]:
+    return {"events": state.fundamentals.get_macro_events()}
+
+
+@app.get("/api/mtf/{symbol}")
+def get_symbol_mtf(symbol: str) -> Dict[str, Any]:
+    sym = symbol.upper()
+    if sym not in UNIVERSE_BY_SYMBOL:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol {sym}")
+    df = state.data.ohlc_history.get(sym)
+    intra = state.data.fetch_intraday_ohlc(sym, interval="15m", period="5d")
+    bars = intra["bars"] if intra["source"].startswith("yfinance_intraday") else None
+    return compute_mtf_confluence(sym, df, intraday_15m_bars=bars)
+
+
 @app.get("/api/depth/{symbol}")
 def get_symbol_depth(symbol: str) -> Dict[str, Any]:
     sym = symbol.upper()
@@ -418,18 +641,26 @@ def get_symbol_depth(symbol: str) -> Dict[str, Any]:
 
 
 @app.get("/api/costs/preview")
-def preview_indian_costs(symbol: str, side: Side = Side.BUY, quantity: int = 1, price: Optional[float] = None) -> Dict[str, Any]:
+def preview_indian_costs(
+    symbol: str,
+    side: Side = Side.BUY,
+    quantity: int = 1,
+    price: Optional[float] = None,
+    include_dp: bool = True,
+    market: str = "IN",
+) -> Dict[str, Any]:
     sym = symbol.upper()
     spec = UNIVERSE_BY_SYMBOL.get(sym)
     if not spec:
         raise HTTPException(status_code=404, detail=f"Unknown symbol {sym}")
     q = state.data.quotes.get(sym)
     px = float(price if (price and price > 0) else (q.ltp if q else spec.base_price))
-    buy_cost = calculate_indian_costs(spec.segment, Side.BUY, max(1, quantity), px, state.config.slippage_bps)
-    sell_cost = calculate_indian_costs(spec.segment, Side.SELL, max(1, quantity), px, state.config.slippage_bps)
+    buy_cost = calculate_indian_costs(spec.segment, Side.BUY, max(1, quantity), px, state.config.slippage_bps, include_dp_charge=include_dp, market=market)
+    sell_cost = calculate_indian_costs(spec.segment, Side.SELL, max(1, quantity), px, state.config.slippage_bps, include_dp_charge=include_dp, market=market)
     active = buy_cost if side == Side.BUY else sell_cost
     return {
         "symbol": sym,
+        "market": market.upper(),
         "segment": spec.segment.value,
         "price": round(px, 2),
         "quantity": max(1, quantity),
@@ -451,15 +682,6 @@ def get_global_preview() -> Dict[str, Any]:
     return {"active_market": "IN", "preview_markets": ["US"], "symbols": GLOBAL_PREVIEW_UNIVERSE}
 
 
-class PinVerifyRequest(BaseModel):
-    pin: str = ""
-
-
-@app.post("/api/privacy/verify-pin")
-def verify_privacy_pin(req: PinVerifyRequest) -> Dict[str, Any]:
-    return {"valid": verify_pin(req.pin), "status": get_privacy_status()}
-
-
 @app.get("/api/scanner/intraday")
 def get_intraday_scanner() -> Dict[str, Any]:
     rows = run_intraday_scanner(
@@ -474,9 +696,28 @@ def get_intraday_scanner() -> Dict[str, Any]:
     }
 
 
+# --- Brokers & Safety ---
 @app.get("/api/brokers")
 def get_brokers() -> Dict[str, Any]:
-    return {"brokers": list_all_brokers_status()}
+    return {"brokers": list_all_brokers_status(), "safety": get_live_safety_config()}
+
+
+@app.get("/api/brokers/safety")
+def get_brokers_safety() -> Dict[str, Any]:
+    return get_live_safety_config()
+
+
+@app.post("/api/brokers/dry-run")
+def dry_run_broker_order(req: DryRunOrderRequest) -> Dict[str, Any]:
+    adapter = get_broker_adapter(req.broker_id)
+    if not adapter:
+        raise HTTPException(status_code=404, detail=f"Unknown live broker '{req.broker_id}'")
+    sym = req.symbol.upper()
+    spec = UNIVERSE_BY_SYMBOL.get(sym)
+    if not spec:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol '{sym}'")
+    px = float(req.price if (req.price and req.price > 0) else state.data.quotes[sym].ltp)
+    return adapter.dry_run_order(sym, req.side, spec.segment, req.quantity, px)
 
 
 @app.get("/api/brokers/{broker_id}/status")
@@ -489,6 +730,7 @@ def get_single_broker_status(broker_id: str) -> Dict[str, Any]:
     return {"info": adapter.status_info(), "ping": adapter.ping()}
 
 
+# --- Orders ---
 @app.post("/api/orders")
 def stage_order(req: StageOrderRequest) -> Dict[str, Any]:
     sym = req.symbol.upper()
@@ -552,6 +794,12 @@ def cancel_order(order_id: str) -> Dict[str, Any]:
     return {"order": order.model_dump()}
 
 
+# --- Options & IV Rank ---
+@app.get("/api/options/iv-metrics")
+def get_iv_metrics() -> Dict[str, Any]:
+    return state.data.get_iv_metrics()
+
+
 @app.get("/api/options/chain")
 def get_option_chain(symbol: str = "NIFTY50", dte: int = 7) -> Dict[str, Any]:
     sym = symbol.upper()
@@ -559,7 +807,7 @@ def get_option_chain(symbol: str = "NIFTY50", dte: int = 7) -> Dict[str, Any]:
         sym = "NIFTY50"
     spec = UNIVERSE_BY_SYMBOL[sym]
     spot = state.data.quotes[sym].ltp
-    return build_option_chain_snapshot(
+    chain = build_option_chain_snapshot(
         symbol=sym,
         spot=spot,
         vix_pct=state.data.india_vix,
@@ -567,6 +815,8 @@ def get_option_chain(symbol: str = "NIFTY50", dte: int = 7) -> Dict[str, Any]:
         risk_free_rate=state.config.risk_free_rate,
         lot_size=spec.lot_size,
     )
+    chain["iv_metrics"] = state.data.get_iv_metrics()
+    return chain
 
 
 @app.post("/api/options/payoff")
@@ -578,6 +828,7 @@ def get_option_payoff(req: PayoffRequest) -> Dict[str, Any]:
     return compute_strategy_payoff(spot=spot, legs=legs, lot_size=spec.lot_size)
 
 
+# --- Optimizer & Backtesters ---
 @app.post("/api/optimizer")
 def run_optimizer(req: OptimizerRequest) -> Dict[str, Any]:
     symbols = req.symbols or TRADABLE_SYMBOLS
@@ -610,6 +861,29 @@ def execute_backtest(req: BacktestRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/backtest/7gate")
+def execute_7gate_backtest(req: SevenGateBacktestRequest) -> Dict[str, Any]:
+    sym = req.symbol.upper()
+    spec = UNIVERSE_BY_SYMBOL.get(sym)
+    if not spec:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol {sym}")
+    ohlc = state.data.fetch_long_history(sym, period=req.period)
+    try:
+        return run_seven_gate_backtest(
+            ohlc_df=ohlc,
+            symbol=sym,
+            segment=spec.segment,
+            initial_capital=req.initial_capital_inr,
+            risk_per_trade_pct=req.risk_per_trade_pct,
+            min_gates=req.min_gates,
+            slippage_bps=state.config.slippage_bps,
+            include_dp_charge=req.include_dp_charge,
+            market=req.market,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/settings")
 def update_settings(new_config: RiskConfig) -> Dict[str, Any]:
     state.config = new_config
@@ -626,6 +900,11 @@ def trigger_tick() -> Dict[str, Any]:
 
 @app.websocket("/ws/stream")
 async def websocket_stream(ws: WebSocket) -> None:
+    if is_pin_enabled():
+        tok = ws.query_params.get("token", "")
+        if not verify_session_token(tok):
+            await ws.close(code=4401)
+            return
     await ws.accept()
     try:
         while True:

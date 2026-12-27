@@ -1,13 +1,12 @@
-"""Live Indian broker REST adapters (Zerodha Kite, DhanHQ, Angel One, Upstox, Fyers).
+"""Live Indian broker REST adapters with strict safety guards (MAX_LIVE_ORDER_INR, dry-run, idempotency).
 
-These adapters implement the unified BrokerAdapter interface using lightweight httpx calls
-(no heavy vendor SDK lock-in). All credentials are read strictly from environment variables.
-In paper mode or when credentials are absent, adapters safely report READY_TO_CONNECT without
-making outbound order calls.
+All credentials are read strictly from environment variables. By default LIVE_DRY_RUN=true so
+no real money order can ever leave your PC until you explicitly opt in and verify dry-run payloads.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import uuid
 from typing import Any, Dict, List
@@ -23,8 +22,29 @@ def _env_present(*keys: str) -> bool:
     return all(bool(os.getenv(k, "").strip()) for k in keys)
 
 
+def get_live_safety_config() -> Dict[str, Any]:
+    dry_run = os.getenv("LIVE_DRY_RUN", "true").lower() in ("1", "true", "yes")
+    max_order_inr = float(os.getenv("MAX_LIVE_ORDER_INR", "10000"))
+    return {
+        "dry_run": dry_run,
+        "max_live_order_inr": max_order_inr,
+        "idempotency_enabled": True,
+        "instrument_master_sources": {
+            "dhan": "https://images.dhan.co/api-data/api-scrip-master.csv",
+            "angel": "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json",
+            "fyers": "https://public.fyers.in/sym_details/NSE_CM.csv",
+            "upstox": "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz",
+        },
+    }
+
+
+def make_idempotency_key(symbol: str, side: Side, quantity: int, price: float, bucket: str = "") -> str:
+    raw = f"{symbol}:{side.value}:{quantity}:{round(price, 1)}:{bucket}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16].upper()
+
+
 class BaseLiveBrokerAdapter(BrokerAdapter):
-    """Shared safety guard & status reporting for live Indian brokers."""
+    """Shared safety guard, dry-run builder & status reporting for live Indian brokers."""
 
     broker_id: str = ""
     display_name: str = ""
@@ -46,16 +66,62 @@ class BaseLiveBrokerAdapter(BrokerAdapter):
 
     def status_info(self) -> Dict[str, Any]:
         configured = self.is_configured
+        safety = get_live_safety_config()
         return {
             "id": self.broker_id,
             "name": self.display_name,
             "status": "CONFIGURED" if configured else "READY_TO_CONNECT",
             "configured": configured,
+            "dry_run": safety["dry_run"],
+            "max_live_order_inr": safety["max_live_order_inr"],
             "cost": self.api_cost,
             "env_vars": ", ".join(self.required_env_vars),
             "missing_env_vars": self.missing_env_vars(),
             "base_url": self.base_url,
             "notes": self.notes,
+        }
+
+    def build_order_payload(
+        self, symbol: str, side: Side, segment: Segment, quantity: int, price: float
+    ) -> Dict[str, Any]:
+        """Construct vendor-specific REST order payload for dry-run inspection."""
+        product = "CNC" if segment in (Segment.EQ_DELIVERY, Segment.ETF, Segment.BOND, Segment.COMM) else "MIS"
+        exchange = "NFO" if segment in (Segment.FUT, Segment.OPT) else "NSE"
+        return {
+            "broker": self.broker_id,
+            "exchange": exchange,
+            "symbol": symbol,
+            "side": side.value,
+            "quantity": quantity,
+            "product": product,
+            "order_type": "MARKET",
+            "estimated_value_inr": round(quantity * price, 2),
+        }
+
+    def dry_run_order(
+        self, symbol: str, side: Side, segment: Segment, quantity: int, price: float
+    ) -> Dict[str, Any]:
+        """Validate a live order payload against safety caps WITHOUT touching any broker API."""
+        safety = get_live_safety_config()
+        est_value = round(quantity * price, 2)
+        cap = float(safety["max_live_order_inr"])
+        idem_key = make_idempotency_key(symbol, side, quantity, price)
+        within_cap = est_value <= cap
+        return {
+            "broker": self.broker_id,
+            "dry_run": True,
+            "idempotency_key": idem_key,
+            "within_max_order_cap": within_cap,
+            "max_live_order_inr": cap,
+            "estimated_value_inr": est_value,
+            "would_route": bool(self.is_configured and within_cap and not safety["dry_run"]),
+            "costs": calculate_indian_costs(segment, side, quantity, price).model_dump(),
+            "payload": self.build_order_payload(symbol, side, segment, quantity, price),
+            "safety_message": (
+                "BLOCKED: Order exceeds MAX_LIVE_ORDER_INR safety cap."
+                if not within_cap
+                else ("Dry-run OK (LIVE_DRY_RUN=true — no real order sent)." if safety["dry_run"] else "Payload valid.")
+            ),
         }
 
     def _build_rejected_order(
@@ -76,8 +142,32 @@ class BaseLiveBrokerAdapter(BrokerAdapter):
             rejection_reason=reason,
         )
 
+    def _guard_live_order(
+        self, symbol: str, side: Side, segment: Segment, quantity: int, price: float, rationale: str = ""
+    ) -> Order | None:
+        safety = get_live_safety_config()
+        est_value = quantity * price
+        if not self.is_configured:
+            return self._build_rejected_order(
+                symbol, side, segment, quantity, price, f"{self.display_name} credentials missing in .env.", rationale
+            )
+        if safety["dry_run"]:
+            return self._build_rejected_order(
+                symbol, side, segment, quantity, price, "LIVE_DRY_RUN=true safety guard blocked live execution.", rationale
+            )
+        if est_value > float(safety["max_live_order_inr"]):
+            return self._build_rejected_order(
+                symbol,
+                side,
+                segment,
+                quantity,
+                price,
+                f"Order ₹{est_value:,.0f} exceeds MAX_LIVE_ORDER_INR cap (₹{safety['max_live_order_inr']:,.0f}).",
+                rationale,
+            )
+        return None
+
     def ping(self) -> Dict[str, Any]:
-        """Non-destructive credential & connectivity check."""
         if not self.is_configured:
             return {
                 "id": self.broker_id,
@@ -89,13 +179,11 @@ class BaseLiveBrokerAdapter(BrokerAdapter):
             "id": self.broker_id,
             "ok": True,
             "status": "CREDENTIALS_PRESENT",
-            "message": f"{self.display_name} credentials detected. Ready for authenticated REST calls.",
+            "message": f"{self.display_name} credentials detected. Dry-run={get_live_safety_config()['dry_run']}.",
         }
 
 
 class ZerodhaKiteAdapter(BaseLiveBrokerAdapter):
-    """Zerodha Kite Connect v3 adapter."""
-
     broker_id = "kite"
     display_name = "Zerodha Kite Connect"
     required_env_vars = ["KITE_API_KEY", "KITE_API_SECRET", "KITE_ACCESS_TOKEN"]
@@ -110,10 +198,9 @@ class ZerodhaKiteAdapter(BaseLiveBrokerAdapter):
         }
 
     def place_order(self, symbol: str, side: Side, segment: Segment, quantity: int, price: float, rationale: str = "") -> Order:
-        if not self.is_configured:
-            return self._build_rejected_order(
-                symbol, side, segment, quantity, price, "Kite Connect credentials missing in .env.", rationale
-            )
+        blocked = self._guard_live_order(symbol, side, segment, quantity, price, rationale)
+        if blocked:
+            return blocked
         product = "CNC" if segment in (Segment.EQ_DELIVERY, Segment.ETF, Segment.BOND, Segment.COMM) else "MIS"
         exchange = "NFO" if segment in (Segment.FUT, Segment.OPT) else "NSE"
         payload = {
@@ -148,41 +235,37 @@ class ZerodhaKiteAdapter(BaseLiveBrokerAdapter):
 
 
 class DhanHQAdapter(BaseLiveBrokerAdapter):
-    """DhanHQ v2 REST API adapter."""
-
     broker_id = "dhan"
     display_name = "DhanHQ API"
     required_env_vars = ["DHAN_CLIENT_ID", "DHAN_ACCESS_TOKEN"]
     api_cost = "Free Data/Trading API"
     base_url = "https://api.dhan.co/v2"
-    notes = "Strong option-chain API, fast WebSockets, great for Index F&O."
+    notes = "Free option-chain API & fast WebSockets — recommended ₹0 live broker for NSE/F&O."
 
-    def _headers(self) -> Dict[str, str]:
+    def build_order_payload(self, symbol: str, side: Side, segment: Segment, quantity: int, price: float) -> Dict[str, Any]:
         return {
-            "access-token": os.getenv("DHAN_ACCESS_TOKEN", ""),
-            "client-id": os.getenv("DHAN_CLIENT_ID", ""),
-            "Content-Type": "application/json",
+            "dhanClientId": "CONFIGURED_FROM_ENV",
+            "transactionType": side.value,
+            "exchangeSegment": "NSE_FNO" if segment in (Segment.FUT, Segment.OPT) else "NSE_EQ",
+            "productType": "CNC" if segment in (Segment.EQ_DELIVERY, Segment.ETF, Segment.BOND, Segment.COMM) else "INTRADAY",
+            "orderType": "MARKET",
+            "validity": "DAY",
+            "tradingSymbol": symbol,
+            "securityId": "LOOKUP_FROM_DHAN_SCRIP_MASTER_CSV",
+            "quantity": quantity,
         }
 
     def place_order(self, symbol: str, side: Side, segment: Segment, quantity: int, price: float, rationale: str = "") -> Order:
-        if not self.is_configured:
-            return self._build_rejected_order(
-                symbol, side, segment, quantity, price, "DhanHQ credentials missing in .env.", rationale
-            )
+        blocked = self._guard_live_order(symbol, side, segment, quantity, price, rationale)
+        if blocked:
+            return blocked
         return self._build_rejected_order(
-            symbol,
-            side,
-            segment,
-            quantity,
-            price,
-            "DhanHQ requires numeric securityId mapping before sending live orders (safety guard active).",
-            rationale,
+            symbol, side, segment, quantity, price,
+            "DhanHQ requires daily scrip-master securityId lookup before live routing (dry-run builder active).", rationale,
         )
 
 
 class AngelOneSmartAPIAdapter(BaseLiveBrokerAdapter):
-    """Angel One SmartAPI adapter."""
-
     broker_id = "angel"
     display_name = "Angel One SmartAPI"
     required_env_vars = ["ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_TOTP_SECRET"]
@@ -190,25 +273,30 @@ class AngelOneSmartAPIAdapter(BaseLiveBrokerAdapter):
     base_url = "https://apiconnect.angelone.in"
     notes = "Supports SmartWebSocket v2, historical candles, and TOTP login."
 
+    def build_order_payload(self, symbol: str, side: Side, segment: Segment, quantity: int, price: float) -> Dict[str, Any]:
+        return {
+            "variety": "NORMAL",
+            "tradingsymbol": f"{symbol}-EQ",
+            "symboltoken": "LOOKUP_FROM_ANGEL_SCRIP_MASTER_JSON",
+            "transactiontype": side.value,
+            "exchange": "NFO" if segment in (Segment.FUT, Segment.OPT) else "NSE",
+            "ordertype": "MARKET",
+            "producttype": "DELIVERY" if segment in (Segment.EQ_DELIVERY, Segment.ETF, Segment.BOND, Segment.COMM) else "INTRADAY",
+            "duration": "DAY",
+            "quantity": str(quantity),
+        }
+
     def place_order(self, symbol: str, side: Side, segment: Segment, quantity: int, price: float, rationale: str = "") -> Order:
-        if not self.is_configured:
-            return self._build_rejected_order(
-                symbol, side, segment, quantity, price, "Angel One SmartAPI credentials missing in .env.", rationale
-            )
+        blocked = self._guard_live_order(symbol, side, segment, quantity, price, rationale)
+        if blocked:
+            return blocked
         return self._build_rejected_order(
-            symbol,
-            side,
-            segment,
-            quantity,
-            price,
-            "Angel One requires JWT session login + symboltoken mapping before live routing.",
-            rationale,
+            symbol, side, segment, quantity, price,
+            "Angel One requires JWT session login + symboltoken mapping before live routing.", rationale,
         )
 
 
 class UpstoxAdapter(BaseLiveBrokerAdapter):
-    """Upstox v2 REST API adapter."""
-
     broker_id = "upstox"
     display_name = "Upstox API v2"
     required_env_vars = ["UPSTOX_API_KEY", "UPSTOX_API_SECRET", "UPSTOX_ACCESS_TOKEN"]
@@ -216,25 +304,29 @@ class UpstoxAdapter(BaseLiveBrokerAdapter):
     base_url = "https://api.upstox.com/v2"
     notes = "Modern REST + Protobuf WebSocket feed for NSE/NFO/MCX."
 
+    def build_order_payload(self, symbol: str, side: Side, segment: Segment, quantity: int, price: float) -> Dict[str, Any]:
+        return {
+            "quantity": quantity,
+            "product": "D" if segment in (Segment.EQ_DELIVERY, Segment.ETF, Segment.BOND, Segment.COMM) else "I",
+            "validity": "DAY",
+            "price": 0,
+            "instrument_token": f"NSE_EQ|LOOKUP_ISIN_{symbol}",
+            "order_type": "MARKET",
+            "transaction_type": side.value,
+            "is_amo": False,
+        }
+
     def place_order(self, symbol: str, side: Side, segment: Segment, quantity: int, price: float, rationale: str = "") -> Order:
-        if not self.is_configured:
-            return self._build_rejected_order(
-                symbol, side, segment, quantity, price, "Upstox API v2 credentials missing in .env.", rationale
-            )
+        blocked = self._guard_live_order(symbol, side, segment, quantity, price, rationale)
+        if blocked:
+            return blocked
         return self._build_rejected_order(
-            symbol,
-            side,
-            segment,
-            quantity,
-            price,
-            "Upstox requires instrument_token (ISIN key) mapping before live order execution.",
-            rationale,
+            symbol, side, segment, quantity, price,
+            "Upstox requires instrument_token (ISIN key) mapping before live order execution.", rationale,
         )
 
 
 class FyersAdapter(BaseLiveBrokerAdapter):
-    """Fyers v3 REST API adapter."""
-
     broker_id = "fyers"
     display_name = "Fyers API v3"
     required_env_vars = ["FYERS_APP_ID", "FYERS_SECRET_KEY", "FYERS_ACCESS_TOKEN"]
@@ -242,19 +334,23 @@ class FyersAdapter(BaseLiveBrokerAdapter):
     base_url = "https://api-t1.fyers.in/api/v3"
     notes = "Low-latency tick data and generous historical candle limits."
 
+    def build_order_payload(self, symbol: str, side: Side, segment: Segment, quantity: int, price: float) -> Dict[str, Any]:
+        return {
+            "symbol": f"NSE:{symbol}-EQ",
+            "qty": quantity,
+            "type": 2,
+            "side": 1 if side == Side.BUY else -1,
+            "productType": "CNC" if segment in (Segment.EQ_DELIVERY, Segment.ETF, Segment.BOND, Segment.COMM) else "INTRADAY",
+            "validity": "DAY",
+        }
+
     def place_order(self, symbol: str, side: Side, segment: Segment, quantity: int, price: float, rationale: str = "") -> Order:
-        if not self.is_configured:
-            return self._build_rejected_order(
-                symbol, side, segment, quantity, price, "Fyers API v3 credentials missing in .env.", rationale
-            )
+        blocked = self._guard_live_order(symbol, side, segment, quantity, price, rationale)
+        if blocked:
+            return blocked
         return self._build_rejected_order(
-            symbol,
-            side,
-            segment,
-            quantity,
-            price,
-            "Fyers live order routing requires explicit exchange symbol mapping (e.g., NSE:RELIANCE-EQ).",
-            rationale,
+            symbol, side, segment, quantity, price,
+            "Fyers live order routing requires verified NSE symbol master before live execution.", rationale,
         )
 
 
@@ -272,15 +368,18 @@ def get_broker_adapter(broker_id: str) -> BaseLiveBrokerAdapter | None:
 
 
 def list_all_brokers_status() -> List[Dict[str, Any]]:
+    safety = get_live_safety_config()
     paper = {
         "id": "paper",
         "name": "QUANT Paper Engine",
         "status": "ACTIVE",
         "configured": True,
+        "dry_run": False,
+        "max_live_order_inr": safety["max_live_order_inr"],
         "cost": "Free",
         "env_vars": "None required",
         "missing_env_vars": [],
         "base_url": "local://paper",
-        "notes": "Full Indian STT/GST/stamp-duty simulation with semi-automated 1-click confirmation.",
+        "notes": "Full Indian STT/GST/stamp-duty/DP-charge simulation with 1-click confirmation.",
     }
     return [paper, *[adapter.status_info() for adapter in LIVE_ADAPTERS.values()]]

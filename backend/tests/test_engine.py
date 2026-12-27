@@ -280,3 +280,92 @@ def test_indicators_depth_exits_whatsapp_and_privacy() -> None:
     assert link.startswith("https://wa.me/919876543210?text=")
     assert mask_phone("919876543210") == "********3210"
     assert verify_pin("") is True
+
+
+def test_phase7_institutional_upgrades() -> None:
+    import os
+    from app.adapters.fundamentals import FundamentalsProvider
+    from app.adapters.live_brokers import get_broker_adapter
+    from app.core.market_hours import get_us_market_status
+    from app.core.models import Order, OrderType
+    from app.core.privacy import issue_session_token, verify_pin, verify_session_token
+    from app.engine.backtest_7gate import run_seven_gate_backtest
+    from app.engine.journal import compute_trade_journal_stats
+    from app.engine.mtf import compute_mtf_confluence
+
+    # 1. CNC DP charge on India delivery SELL vs US zero-STT mode
+    sell_in = calculate_indian_costs(Segment.EQ_DELIVERY, Side.SELL, 10, 150.0, include_dp_charge=True, market="IN")
+    buy_in = calculate_indian_costs(Segment.EQ_DELIVERY, Side.BUY, 10, 150.0, include_dp_charge=True, market="IN")
+    sell_us = calculate_indian_costs(Segment.EQ_DELIVERY, Side.SELL, 10, 150.0, market="US")
+    assert sell_in.dp_charges == 15.93
+    assert buy_in.dp_charges == 0.0
+    assert sell_us.stt == 0.0 and sell_us.dp_charges == 0.0
+
+    # 2. IV metrics & 7-Gate bar-by-bar historical backtester
+    data = FreeIndianMarketDataAdapter(provider="synthetic")
+    ivm = data.get_iv_metrics()
+    assert 0.0 <= ivm["iv_rank"] <= 100.0
+    assert 0.0 <= ivm["iv_percentile"] <= 100.0
+
+    bt7 = run_seven_gate_backtest(
+        data.ohlc_history["RELIANCE"], "RELIANCE", initial_capital=10_000.0, min_gates=4, include_dp_charge=True
+    )
+    assert bt7["dp_charges_included"] is True
+    assert bt7["edge_status"] in ("EDGE_VERIFIED", "BORDERLINE", "NO_EDGE_FILTERED", "INSUFFICIENT_TRADES")
+    assert "profit_factor" in bt7 and "expectancy_per_trade_inr" in bt7
+
+    # 3. MTF confluence
+    mtf = compute_mtf_confluence("RELIANCE", data.ohlc_history["RELIANCE"])
+    assert mtf["overall_alignment"] in ("STRONG_BULL", "BULL", "MIXED", "BEAR", "STRONG_BEAR")
+    assert len(mtf["timeframes"]) == 3
+
+    # 4. Fundamentals offline mode & macro events
+    fp = FundamentalsProvider()
+    gold_f = fp.get_fundamentals("GOLDBEES", allow_network=False)
+    assert gold_f["earnings_safe"] is True
+    assert len(fp.get_macro_events()) >= 2
+
+    # 5. Live broker dry-run safety cap
+    dhan = get_broker_adapter("dhan")
+    assert dhan is not None
+    dr_ok = dhan.dry_run_order("TATASTEEL", Side.BUY, Segment.EQ_DELIVERY, 10, 150.0)
+    dr_big = dhan.dry_run_order("RELIANCE", Side.BUY, Segment.EQ_DELIVERY, 50, 1300.0)
+    assert dr_ok["within_max_order_cap"] is True
+    assert dr_big["within_max_order_cap"] is False
+    assert dr_ok["would_route"] is False  # dry-run safety active
+
+    # 6. FIFO Trade Journal stats
+    o_buy = Order(
+        order_id="T1", symbol="ITC", side=Side.BUY, segment=Segment.EQ_DELIVERY,
+        quantity=10, order_type=OrderType.MARKET, price=450.0, estimated_value=4500.0,
+        status=OrderStatus.FILLED, cost_breakdown=calculate_indian_costs(Segment.EQ_DELIVERY, Side.BUY, 10, 450.0),
+        created_at="2026-12-01T10:00:00+00:00",
+    )
+    o_sell = Order(
+        order_id="T2", symbol="ITC", side=Side.SELL, segment=Segment.EQ_DELIVERY,
+        quantity=10, order_type=OrderType.MARKET, price=490.0, estimated_value=4900.0,
+        status=OrderStatus.FILLED, cost_breakdown=calculate_indian_costs(Segment.EQ_DELIVERY, Side.SELL, 10, 490.0),
+        created_at="2026-12-10T10:00:00+00:00",
+    )
+    js = compute_trade_journal_stats([o_buy, o_sell])
+    assert js["closed_round_trips"] == 1
+    assert js["realized_net_pnl_inr"] > 300.0
+
+    # 7. Enforced HMAC PIN token verification
+    prev = os.environ.get("QUANT_ACCESS_PIN")
+    os.environ["QUANT_ACCESS_PIN"] = "4321"
+    try:
+        assert verify_pin("4321") is True
+        assert verify_pin("0000") is False
+        tok = issue_session_token()
+        assert verify_session_token(tok) is True
+        assert verify_session_token("bad-token") is False
+    finally:
+        if prev is None:
+            os.environ.pop("QUANT_ACCESS_PIN", None)
+        else:
+            os.environ["QUANT_ACCESS_PIN"] = prev
+
+    # 8. US market hours helper
+    us = get_us_market_status()
+    assert us["market"] == "US" and us["currency"] == "USD"

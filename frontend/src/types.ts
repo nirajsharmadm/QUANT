@@ -54,6 +54,7 @@ export interface CostBreakdown {
   sebi_fee: number;
   stamp_duty: number;
   gst: number;
+  dp_charges?: number;
   slippage: number;
   total_charges: number;
   total_bps: number;
@@ -341,6 +342,22 @@ export interface DashboardPayload {
   alert_history?: AlertHistoryEntry[];
   privacy?: PrivacyStatus;
   global_preview?: GlobalPreviewSymbol[];
+  iv_metrics?: { india_vix: number; iv_rank: number; iv_percentile: number; vix_52w_low: number; vix_52w_high: number };
+  us_session?: MarketSession;
+  auto_scanner?: { enabled: boolean; interval_sec: number; runs: number; last_run_ist: string | null };
+  broker_safety?: { dry_run: boolean; max_live_order_inr: number; idempotency_enabled: boolean };
+  macro_events?: { event: string; date: string; days_away: string; impact: string; guidance: string }[];
+  journal_stats?: {
+    total_filled_orders: number;
+    closed_round_trips: number;
+    win_rate_pct: number;
+    profit_factor: number;
+    realized_net_pnl_inr: number;
+    total_fees_paid_inr: number;
+    by_sector: { sector: string; pnl_inr: number }[];
+    monthly_pnl: { month: string; pnl_inr: number }[];
+    round_trips: { symbol: string; sector: string; qty: number; entry: number; exit: number; fees_inr: number; net_pnl_inr: number; closed_at: string }[];
+  };
 }
 
 export interface IndicatorPoint {
