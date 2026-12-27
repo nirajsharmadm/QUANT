@@ -303,7 +303,25 @@ export default function App() {
     if (r.ok) {
       const json = await r.json();
       setData(json.dashboard);
-      showToast('Risk limits & capital configuration updated');
+      showToast('Risk limits & capital configuration saved to SQLite');
+    }
+  };
+
+  const handleSnapshotSignals = async () => {
+    const r = await fetch('/api/signals/journal/snapshot?limit=8', { method: 'POST' });
+    if (r.ok) {
+      const json = await r.json();
+      setData(json.dashboard);
+      showToast(`Logged ${json.logged} signals to SQLite Signal Journal`);
+    }
+  };
+
+  const handleResetAccount = async () => {
+    const r = await fetch('/api/account/reset', { method: 'POST' });
+    if (r.ok) {
+      const json = await r.json();
+      setData(json.dashboard);
+      showToast('Paper account reset to initial capital & re-seeded');
     }
   };
 
@@ -1200,6 +1218,61 @@ export default function App() {
                   </table>
                 </div>
               </div>
+
+              {data.storage && (
+                <div className="panel">
+                  <div className="panel-header">
+                    <div>
+                      <div className="panel-title">SQLite Persistence & Signal Journal ({data.storage.engine})</div>
+                      <div className="panel-sub">
+                        {data.storage.db_file} ({data.storage.size_kb} KB) · {data.storage.counts.holdings} holdings · {data.storage.counts.orders} orders · {data.storage.counts.equity_points} NAV pts · {data.storage.counts.signal_journal} journal rows
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button className="btn btn-primary btn-sm" onClick={handleSnapshotSignals}>
+                        Snapshot Signals
+                      </button>
+                      <button className="btn btn-loss btn-sm" onClick={handleResetAccount}>
+                        Reset Paper Account
+                      </button>
+                    </div>
+                  </div>
+                  {data.signal_journal && data.signal_journal.length > 0 && (
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Logged (IST)</th>
+                            <th>Regime</th>
+                            <th>Symbol</th>
+                            <th>Action</th>
+                            <th className="num">Score</th>
+                            <th className="num">Entry</th>
+                            <th className="num">SL</th>
+                            <th className="num">Target</th>
+                            <th className="num">R:R</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {data.signal_journal.slice(0, 10).map((entry) => (
+                            <tr key={entry.id}>
+                              <td className="mono secondary">{entry.logged_at_ist}</td>
+                              <td className="secondary">{entry.regime_label}</td>
+                              <td className="mono"><strong>{entry.symbol}</strong></td>
+                              <td><span className={`badge ${entry.action.includes('BUY') ? 'buy' : entry.action === 'HOLD' ? 'neutral' : 'sell'}`}>{entry.action}</span></td>
+                              <td className="num">{entry.composite_score.toFixed(1)}</td>
+                              <td className="num">₹{entry.entry.toFixed(2)}</td>
+                              <td className="num loss">₹{entry.stop_loss.toFixed(2)}</td>
+                              <td className="num gain">₹{entry.target.toFixed(2)}</td>
+                              <td className="num">{entry.risk_reward.toFixed(2)}x</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="panel">
                 <div className="panel-header">

@@ -7,6 +7,7 @@ from typing import Dict, List, Optional
 
 from app.adapters.indian_costs import calculate_indian_costs
 from app.core.config import RiskConfig
+from app.core.storage import QuantDatabase
 from app.core.models import (
     Order,
     OrderStatus,
@@ -22,17 +23,48 @@ from app.engine.risk import pre_trade_risk_check
 
 
 class PaperBroker:
-    """In-memory institutional paper execution engine with realistic Indian costs & risk gating."""
+    """Institutional paper execution engine with realistic Indian costs, risk gating & optional SQLite persistence."""
 
-    def __init__(self, config: RiskConfig, quotes: Dict[str, Quote]) -> None:
+    def __init__(self, config: RiskConfig, quotes: Dict[str, Quote], db: Optional[QuantDatabase] = None) -> None:
         self.config = config
+        self.db = db
         self.cash_inr: float = config.initial_capital_inr
         self.realized_pnl_inr: float = 0.0
         # symbol -> {"qty": int, "avg_price": float, "stop_loss": Optional[float], "target": Optional[float]}
         self._holdings: Dict[str, Dict[str, Optional[float] | int]] = {}
         self.orders: List[Order] = []
         self.equity_curve: List[float] = [config.initial_capital_inr]
+
+        if self.db and self.db.has_portfolio():
+            self.cash_inr, self.realized_pnl_inr, self._holdings = self.db.load_portfolio()
+            self.orders = self.db.load_orders()
+            saved_eq = self.db.load_equity_curve()
+            if saved_eq:
+                self.equity_curve = saved_eq
+            else:
+                self.equity_curve = [round(self.get_nav(quotes), 2)]
+        else:
+            self._seed_initial_portfolio(quotes)
+            if self.db:
+                self.db.save_portfolio(self.cash_inr, self.realized_pnl_inr, self._holdings)
+                self.db.replace_equity_curve(self.equity_curve)
+                for ord_item in self.orders:
+                    self.db.save_order(ord_item)
+
+    def reset_account(self, quotes: Dict[str, Quote]) -> None:
+        """Reset paper portfolio back to initial capital and re-seed starter allocation."""
+        if self.db:
+            self.db.clear_trading_tables()
+        self.cash_inr = self.config.initial_capital_inr
+        self.realized_pnl_inr = 0.0
+        self._holdings = {}
+        self.orders = []
         self._seed_initial_portfolio(quotes)
+        if self.db:
+            self.db.save_portfolio(self.cash_inr, self.realized_pnl_inr, self._holdings)
+            self.db.replace_equity_curve(self.equity_curve)
+            for ord_item in self.orders:
+                self.db.save_order(ord_item)
 
     def _seed_initial_portfolio(self, quotes: Dict[str, Quote]) -> None:
         """Seed a diversified starter paper portfolio (Equities + Gold Hedge + Liquid Buffer)."""
@@ -152,6 +184,8 @@ class PaperBroker:
         self.equity_curve.append(nav)
         if len(self.equity_curve) > 300:
             self.equity_curve = self.equity_curve[-300:]
+        if self.db:
+            self.db.append_equity_point(nav)
 
     def stage_or_execute_order(
         self,
@@ -212,11 +246,15 @@ class PaperBroker:
             order.status = OrderStatus.REJECTED
             order.rejection_reason = "; ".join(b.detail for b in blocked)
             self.orders.insert(0, order)
+            if self.db:
+                self.db.save_order(order)
             return order
 
         if force_execute or (self.config.mode == "paper" and not self.config.require_approval):
             self._fill_order(order, exec_price, cost)
         self.orders.insert(0, order)
+        if self.db:
+            self.db.save_order(order)
         return order
 
     def approve_order(self, order_id: str, quotes: Dict[str, Quote], circuit_breaker_active: bool = False) -> Order:
@@ -247,10 +285,14 @@ class PaperBroker:
             order.status = OrderStatus.REJECTED
             order.rejection_reason = "; ".join(b.detail for b in blocked)
             order.updated_at = utc_now_iso()
+            if self.db:
+                self.db.save_order(order)
             return order
 
         cost = calculate_indian_costs(order.segment, order.side, order.quantity, fill_price, self.config.slippage_bps)
         self._fill_order(order, fill_price, cost)
+        if self.db:
+            self.db.save_order(order)
         return order
 
     def cancel_order(self, order_id: str) -> Order:
@@ -260,6 +302,8 @@ class PaperBroker:
         if order.status == OrderStatus.PENDING_APPROVAL:
             order.status = OrderStatus.CANCELLED
             order.updated_at = utc_now_iso()
+            if self.db:
+                self.db.save_order(order)
         return order
 
     def _fill_order(self, order: Order, fill_price: float, cost) -> None:
@@ -296,7 +340,13 @@ class PaperBroker:
             else:
                 self._holdings[sym]["qty"] = new_qty
 
+        if self.db:
+            self.db.save_portfolio(self.cash_inr, self.realized_pnl_inr, self._holdings)
+
     def update_capital(self, new_config: RiskConfig) -> None:
         delta = new_config.initial_capital_inr - self.config.initial_capital_inr
         self.cash_inr = max(0.0, self.cash_inr + delta)
         self.config = new_config
+        if self.db:
+            self.db.save_config(new_config)
+            self.db.save_portfolio(self.cash_inr, self.realized_pnl_inr, self._holdings)

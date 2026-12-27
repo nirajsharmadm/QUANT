@@ -210,6 +210,34 @@ export interface DataStatus {
   market_session: MarketSession;
 }
 
+export interface StorageStats {
+  engine: string;
+  db_file: string;
+  size_kb: number;
+  counts: {
+    holdings: number;
+    orders: number;
+    equity_points: number;
+    signal_journal: number;
+  };
+}
+
+export interface SignalJournalEntry {
+  id: number;
+  logged_at_ist: string;
+  regime_label: string;
+  symbol: string;
+  action: string;
+  composite_score: number;
+  ltp: number;
+  entry: number;
+  stop_loss: number;
+  target: number;
+  risk_reward: number;
+  confidence_pct: number;
+  rationale: string;
+}
+
 export interface DashboardPayload {
   timestamp_ist: string;
   data_source: string;
@@ -229,6 +257,8 @@ export interface DashboardPayload {
   brokers: BrokerInfo[];
   data_status?: DataStatus;
   market_session?: MarketSession;
+  storage?: StorageStats;
+  signal_journal?: SignalJournalEntry[];
 }
 
 export interface OptionChainRow {

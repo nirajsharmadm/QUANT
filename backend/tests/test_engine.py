@@ -133,3 +133,43 @@ def test_live_broker_adapters_and_market_hours() -> None:
     session = get_indian_market_status()
     assert session["exchange"] == "NSE"
     assert isinstance(session["is_open"], bool)
+
+
+def test_sqlite_persistence_roundtrip(tmp_path) -> None:
+    from app.core.storage import QuantDatabase
+
+    db_file = tmp_path / "test_quant.db"
+    db = QuantDatabase(db_path=db_file)
+    cfg = RiskConfig(initial_capital_inr=1_250_000.0, max_sector_exposure_pct=40.0)
+    db.save_config(cfg)
+
+    data = FreeIndianMarketDataAdapter(provider="synthetic")
+    broker1 = PaperBroker(cfg, data.quotes, db=db)
+    order = broker1.stage_or_execute_order("ITC", Side.BUY, 15, data.quotes, rationale="Durable trade")
+    broker1.approve_order(order.order_id, data.quotes)
+    broker1.record_equity_point(data.quotes)
+    cash_after = broker1.cash_inr
+    orders_count = len(broker1.orders)
+    eq_len = len(broker1.equity_curve)
+
+    # Simulate process restart with brand-new QuantDatabase & PaperBroker instances
+    db2 = QuantDatabase(db_path=db_file)
+    loaded_cfg = db2.load_config()
+    assert loaded_cfg is not None
+    assert loaded_cfg.initial_capital_inr == 1_250_000.0
+    assert loaded_cfg.max_sector_exposure_pct == 40.0
+
+    broker2 = PaperBroker(loaded_cfg, data.quotes, db=db2)
+    assert abs(broker2.cash_inr - cash_after) < 1e-4
+    assert len(broker2.orders) == orders_count
+    assert len(broker2.equity_curve) == eq_len
+    assert any(o.order_id == order.order_id and o.status == OrderStatus.FILLED for o in broker2.orders)
+
+    # Verify signal journal logging
+    regime = detect_market_regime(data.get_returns(), data.prices_df, data.india_vix)
+    sigs = generate_signals(data.prices_df, data.ohlc_history, data.quotes, regime, broker2.get_nav(data.quotes), loaded_cfg)
+    logged = db2.log_signals(sigs[:4], regime.label)
+    assert logged == 4
+    journal = db2.load_signal_journal(limit=10)
+    assert len(journal) == 4
+    assert db2.get_stats()["counts"]["signal_journal"] == 4

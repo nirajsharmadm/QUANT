@@ -15,6 +15,7 @@ from app.adapters.live_brokers import get_broker_adapter, list_all_brokers_statu
 from app.adapters.paper_broker import PaperBroker
 from app.core.config import RiskConfig
 from app.core.market_hours import get_indian_market_status
+from app.core.storage import QuantDatabase
 from app.core.models import (
     AlertItem,
     OrderStatus,
@@ -39,14 +40,22 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 
 class TerminalState:
-    """Holds live runtime state for the single-user local/remote terminal."""
+    """Holds live runtime state backed by durable SQLite persistence."""
 
-    def __init__(self) -> None:
-        self.config = RiskConfig.from_env()
+    def __init__(self, db: Optional[QuantDatabase] = None) -> None:
+        self.db = db or QuantDatabase()
+        saved_cfg = self.db.load_config()
+        self.config = saved_cfg or RiskConfig.from_env()
+        if not saved_cfg:
+            self.db.save_config(self.config)
         self.data = FreeIndianMarketDataAdapter(provider=self.config.data_provider)
-        self.broker = PaperBroker(config=self.config, quotes=self.data.quotes)
+        had_portfolio = self.db.has_portfolio()
+        self.broker = PaperBroker(config=self.config, quotes=self.data.quotes, db=self.db)
         self.last_tick_at = datetime.now(IST).strftime("%H:%M:%S IST")
-        self._seed_pending_proposals()
+        if not had_portfolio:
+            self._seed_pending_proposals()
+        if self.db.get_stats()["counts"]["signal_journal"] == 0:
+            self.snapshot_signals_to_journal(limit=5)
 
     def _seed_pending_proposals(self) -> None:
         """Stage top regime-aligned signals into the 1-click semi-automated queue on startup."""
@@ -77,6 +86,20 @@ class TerminalState:
                 force_execute=False,
                 circuit_breaker_active=False,
             )
+
+    def snapshot_signals_to_journal(self, limit: int = 8) -> int:
+        returns_df = self.data.get_returns()
+        regime = detect_market_regime(returns_df, self.data.prices_df, self.data.india_vix)
+        nav = self.broker.get_nav(self.data.quotes)
+        signals = generate_signals(
+            self.data.prices_df,
+            self.data.ohlc_history,
+            self.data.quotes,
+            regime,
+            nav,
+            self.config,
+        )
+        return self.db.log_signals(signals[:limit], regime.label)
 
     def build_dashboard(self) -> Dict[str, Any]:
         returns_df = self.data.get_returns()
@@ -246,7 +269,31 @@ def get_data_status() -> Dict[str, Any]:
 @app.post("/api/data/refresh")
 def refresh_market_data(period: str = "1y") -> Dict[str, Any]:
     status = state.data.refresh_live_data(period=period)
+    state.snapshot_signals_to_journal(limit=5)
     return {"status": status, "dashboard": state.build_dashboard()}
+
+
+@app.get("/api/storage/stats")
+def get_storage_stats() -> Dict[str, Any]:
+    return state.db.get_stats()
+
+
+@app.get("/api/signals/journal")
+def get_signal_journal(limit: int = 40) -> Dict[str, Any]:
+    return {"entries": state.db.load_signal_journal(limit=max(1, min(limit, 200)))}
+
+
+@app.post("/api/signals/journal/snapshot")
+def snapshot_signal_journal(limit: int = 8) -> Dict[str, Any]:
+    count = state.snapshot_signals_to_journal(limit=max(1, min(limit, 20)))
+    return {"logged": count, "dashboard": state.build_dashboard()}
+
+
+@app.post("/api/account/reset")
+def reset_paper_account() -> Dict[str, Any]:
+    state.broker.reset_account(state.data.quotes)
+    state._seed_pending_proposals()
+    return {"status": "reset", "dashboard": state.build_dashboard()}
 
 
 @app.get("/api/brokers")
