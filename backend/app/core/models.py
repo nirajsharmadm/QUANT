@@ -53,6 +53,8 @@ class InstrumentSpec(BaseModel):
     base_price: float = 1000.0
     is_benchmark: bool = False
     is_hedge: bool = False
+    market: str = "IN"
+    currency: str = "INR"
     factor_tilts: Dict[str, float] = Field(default_factory=dict)
 
 
@@ -155,6 +157,20 @@ class Signal(BaseModel):
     confidence_pct: float
     regime_aligned: bool
     rationale: str
+    conviction_tier: str = "B_HOLD"  # A+_TRIGGER | A_WATCH | B_HOLD | FILTERED_OUT
+    gates_passed: int = 0
+    gates_total: int = 7
+    win_prob_pct: float = 50.0
+    expected_value_inr: float = 0.0
+    estimated_cost_inr: float = 0.0
+    target_after_cost_inr: float = 0.0
+    risk_inr: float = 0.0
+    affordable_10k: bool = True
+    supertrend_dir: str = "BULL"
+    adx_14: float = 20.0
+    macd_hist: float = 0.0
+    whatsapp_trigger: bool = False
+    filter_reasons: List[str] = Field(default_factory=list)
     timestamp: str = Field(default_factory=utc_now_iso)
 
 

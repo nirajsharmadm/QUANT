@@ -222,3 +222,61 @@ def test_option_skew_max_pain_and_intraday_scanner() -> None:
     assert len(scan) == len(TRADABLE_SYMBOLS)
     assert scan[0]["heat_score"] >= scan[-1]["heat_score"]
     assert "setup" in scan[0] and "bias" in scan[0]
+
+
+def test_indicators_depth_exits_whatsapp_and_privacy() -> None:
+    from app.core.alerts import AlertDispatcher, build_wa_me_link
+    from app.core.privacy import mask_phone, verify_pin
+    from app.engine.exit_triggers import evaluate_exit_triggers
+    from app.engine.indicators import compute_full_indicators, simulate_market_depth
+    from app.core.models import Position
+
+    data = FreeIndianMarketDataAdapter(provider="synthetic")
+    ind = compute_full_indicators(data.ohlc_history["RELIANCE"], "RELIANCE", tail=60)
+    assert ind["verdict"] in ("STRONG_BUY", "BUY", "NEUTRAL", "SELL", "STRONG_SELL")
+    assert "supertrend_dir" in ind["latest"]
+    assert "adx_14" in ind["latest"]
+    assert "ichimoku_bias" in ind["latest"]
+    assert "squeeze_on" in ind["latest"]
+    assert "standard" in ind["pivots"] and "camarilla" in ind["pivots"]
+    assert len(ind["series"]) == 60
+
+    depth = simulate_market_depth("RELIANCE", 1285.0, 900_000)
+    assert len(depth["bids"]) == 5 and len(depth["asks"]) == 5
+    assert depth["pressure"] in ("BUYERS", "SELLERS", "BALANCED")
+
+    # Exit triggers: stop-loss hit & trailing profit lock
+    pos_sl = Position(
+        symbol="ITC", name="ITC", sector="FMCG", segment=Segment.EQ_DELIVERY,
+        quantity=10, avg_price=480.0, ltp=445.0, market_value=4450.0, weight_pct=10.0,
+        unrealized_pnl=-350.0, unrealized_pnl_pct=-7.29, day_pnl=-20.0, stop_loss=450.0, target=520.0,
+    )
+    pos_win = Position(
+        symbol="BEL", name="BEL", sector="Defence", segment=Segment.EQ_DELIVERY,
+        quantity=20, avg_price=280.0, ltp=301.0, market_value=6020.0, weight_pct=15.0,
+        unrealized_pnl=420.0, unrealized_pnl_pct=7.5, day_pnl=50.0, stop_loss=270.0, target=325.0,
+    )
+    exits = evaluate_exit_triggers([pos_sl, pos_win], data.ohlc_history)
+    types = {e["trigger_type"] for e in exits}
+    assert "STOP_LOSS_HIT" in types
+    assert "TRAIL_STOP_LOCK_PROFIT" in types
+
+    # 7-gate conviction fields on signals
+    cfg = RiskConfig(initial_capital_inr=10_000.0)
+    regime = detect_market_regime(data.get_returns(), data.prices_df, data.india_vix)
+    sigs = generate_signals(data.prices_df, data.ohlc_history, data.quotes, regime, 10_000.0, cfg)
+    assert len(sigs) >= 20
+    assert all(0 <= s.gates_passed <= s.gates_total == 7 for s in sigs)
+    assert all(s.conviction_tier in ("A+_TRIGGER", "A_WATCH", "B_HOLD", "FILTERED_OUT") for s in sigs)
+    assert any(s.affordable_10k for s in sigs)
+
+    # WhatsApp-first alerts & privacy helpers
+    dispatcher = AlertDispatcher()
+    st = dispatcher.get_status()
+    assert st["priority_channel"] == "whatsapp"
+    assert st["channels"][0]["id"] == "whatsapp"
+    assert st["cost"] == "₹0 / month"
+    link = build_wa_me_link("Test QUANT Alert", "919876543210")
+    assert link.startswith("https://wa.me/919876543210?text=")
+    assert mask_phone("919876543210") == "********3210"
+    assert verify_pin("") is True

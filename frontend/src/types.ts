@@ -110,6 +110,20 @@ export interface Signal {
   confidence_pct: number;
   regime_aligned: boolean;
   rationale: string;
+  conviction_tier?: string;
+  gates_passed?: number;
+  gates_total?: number;
+  win_prob_pct?: number;
+  expected_value_inr?: number;
+  estimated_cost_inr?: number;
+  target_after_cost_inr?: number;
+  risk_inr?: number;
+  affordable_10k?: boolean;
+  supertrend_dir?: string;
+  adx_14?: number;
+  macd_hist?: number;
+  whatsapp_trigger?: boolean;
+  filter_reasons?: string[];
 }
 
 export interface RegimeState {
@@ -233,6 +247,11 @@ export interface AlertChannel {
 
 export interface AlertStatus {
   cost: string;
+  priority_channel?: string;
+  whatsapp_mode?: string;
+  whatsapp_numbers_masked?: string[];
+  whatsapp_count?: number;
+  only_a_plus?: boolean;
   min_signal_score: number;
   cooldown_minutes: number;
   channels: AlertChannel[];
@@ -248,6 +267,36 @@ export interface AlertHistoryEntry {
   symbol: string | null;
   channels: string;
   delivered_ok: boolean;
+  wa_link?: string | null;
+}
+
+export interface ExitTrigger {
+  symbol: string;
+  trigger_type: string;
+  urgency: string;
+  recommended_action: string;
+  ltp: number;
+  level: number;
+  pnl_pct: number;
+  message: string;
+  whatsapp_priority: boolean;
+}
+
+export interface PrivacyStatus {
+  local_only_binding: boolean;
+  bind_host: string;
+  pin_lock_enabled: boolean;
+  secrets_storage: string;
+  database_storage: string;
+}
+
+export interface GlobalPreviewSymbol {
+  symbol: string;
+  yahoo_symbol: string;
+  name: string;
+  market: string;
+  currency: string;
+  sector: string;
 }
 
 export interface SignalJournalEntry {
@@ -276,6 +325,7 @@ export interface DashboardPayload {
   positions: Position[];
   quotes: Record<string, Quote>;
   signals: Signal[];
+  exit_triggers?: ExitTrigger[];
   stress_tests: StressScenario[];
   correlation: { symbols: string[]; matrix: number[][] };
   equity_curve: { idx: number; nav_inr: number }[];
@@ -289,6 +339,88 @@ export interface DashboardPayload {
   signal_journal?: SignalJournalEntry[];
   alert_status?: AlertStatus;
   alert_history?: AlertHistoryEntry[];
+  privacy?: PrivacyStatus;
+  global_preview?: GlobalPreviewSymbol[];
+}
+
+export interface IndicatorPoint {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  ema9: number;
+  ema21: number;
+  ema50: number;
+  ema200: number;
+  supertrend: number;
+  st_dir: number;
+  bb_upper: number;
+  bb_lower: number;
+  vwap: number;
+  rsi: number;
+  macd: number;
+  macd_signal: number;
+  macd_hist: number;
+  stoch_k: number;
+  adx: number;
+}
+
+export interface IndicatorResponse {
+  symbol: string;
+  ltp: number;
+  verdict: string;
+  summary: {
+    moving_averages: { buy: number; neutral: number; sell: number };
+    oscillators: { buy: number; neutral: number; sell: number };
+    total_buy: number;
+    total_neutral: number;
+    total_sell: number;
+  };
+  latest: Record<string, number | string | boolean>;
+  pivots: {
+    standard: { pp: number; r1: number; r2: number; r3: number; s1: number; s2: number; s3: number };
+    camarilla: { r4: number; r3: number; s3: number; s4: number };
+  };
+  support_resistance: {
+    support_20d: number;
+    resistance_20d: number;
+    high_52w: number;
+    low_52w: number;
+    dist_from_52w_high_pct: number;
+  };
+  patterns: { name: string; bias: string; meaning: string }[];
+  series: IndicatorPoint[];
+}
+
+export interface DepthLevel {
+  level: number;
+  price: number;
+  qty: number;
+  orders: number;
+}
+
+export interface DepthResponse {
+  symbol: string;
+  ltp: number;
+  spread: number;
+  total_bid_qty: number;
+  total_ask_qty: number;
+  imbalance_pct: number;
+  pressure: string;
+  bids: DepthLevel[];
+  asks: DepthLevel[];
+}
+
+export interface CostPreviewResponse {
+  symbol: string;
+  segment: string;
+  price: number;
+  quantity: number;
+  side_cost: CostBreakdown;
+  round_trip_total_inr: number;
+  breakeven_move_pct: number;
 }
 
 export interface OptionChainRow {

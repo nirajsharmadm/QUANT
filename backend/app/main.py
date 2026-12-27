@@ -17,9 +17,11 @@ from pydantic import BaseModel, Field
 from app.adapters.free_data import FreeIndianMarketDataAdapter
 from app.adapters.live_brokers import get_broker_adapter, list_all_brokers_status
 from app.adapters.paper_broker import PaperBroker
-from app.core.alerts import AlertDispatcher
+from app.adapters.indian_costs import calculate_indian_costs
+from app.core.alerts import AlertDispatcher, build_wa_me_link
 from app.core.config import RiskConfig
 from app.core.market_hours import get_indian_market_status
+from app.core.privacy import get_privacy_status, verify_pin
 from app.core.storage import QuantDatabase
 from app.core.models import (
     AlertItem,
@@ -28,9 +30,11 @@ from app.core.models import (
     Segment,
     Side,
 )
-from app.core.universe import TRADABLE_SYMBOLS, UNIVERSE_BY_SYMBOL
+from app.core.universe import GLOBAL_PREVIEW_UNIVERSE, TRADABLE_SYMBOLS, UNIVERSE_BY_SYMBOL
 from app.engine.backtest import run_backtest
+from app.engine.exit_triggers import evaluate_exit_triggers
 from app.engine.greeks import build_option_chain_snapshot, compute_strategy_payoff
+from app.engine.indicators import compute_full_indicators, simulate_market_depth
 from app.engine.optimizer import optimize_portfolio
 from app.engine.regime import detect_market_regime
 from app.engine.risk import (
@@ -341,7 +345,8 @@ def evaluate_alerts(force: bool = True) -> Dict[str, Any]:
         risk.nav_inr,
         state.config,
     )
-    fired = state.alert_dispatcher.evaluate_triggers(risk, signals, force=force)
+    exit_triggers = evaluate_exit_triggers(positions, state.data.ohlc_history)
+    fired = state.alert_dispatcher.evaluate_triggers(risk, signals, exit_triggers=exit_triggers, force=force)
     for rec in fired:
         state.db.log_alert(rec)
     return {"fired_count": len(fired), "fired": fired, "dashboard": state.build_dashboard()}
@@ -350,21 +355,109 @@ def evaluate_alerts(force: bool = True) -> Dict[str, Any]:
 @app.post("/api/alerts/test")
 def send_test_alert() -> Dict[str, Any]:
     now_ist = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
-    title = "QUANT Test Alert (₹0 Free Stack)"
-    msg = "Zero-cost alert pipeline verified. Configure TELEGRAM_BOT_TOKEN, DISCORD_WEBHOOK_URL, or ntfy.sh in .env for mobile push."
+    title = "QUANT WhatsApp-First Test Alert (₹0 Stack)"
+    msg = "WhatsApp trigger pipeline verified! Add WHATSAPP_NUMBERS + CALLMEBOT_API_KEY (free) in .env next to QUANT.exe for instant automatic delivery."
     delivery = state.alert_dispatcher.dispatch(title, msg, level="INFO")
     record = {
         "fired_at_ist": now_ist,
         "level": "INFO",
-        "category": "TEST",
+        "category": "WHATSAPP_TEST",
         "title": title,
         "message": msg,
         "symbol": None,
         "channels": ",".join(delivery["channels"]),
         "delivered_ok": delivery["delivered_ok"],
+        "wa_link": delivery.get("wa_link"),
     }
     state.db.log_alert(record)
     return {"delivery": delivery, "record": record, "dashboard": state.build_dashboard()}
+
+
+@app.get("/api/alerts/wa-link")
+def get_signal_wa_link(symbol: str) -> Dict[str, Any]:
+    sym = symbol.upper()
+    if sym not in UNIVERSE_BY_SYMBOL:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol {sym}")
+    returns_df = state.data.get_returns()
+    regime = detect_market_regime(returns_df, state.data.prices_df, state.data.india_vix)
+    nav = state.broker.get_nav(state.data.quotes)
+    signals = generate_signals(state.data.prices_df, state.data.ohlc_history, state.data.quotes, regime, nav, state.config)
+    sig = next((s for s in signals if s.symbol == sym), None)
+    if not sig:
+        raise HTTPException(status_code=404, detail=f"No signal computed for {sym}")
+    text = (
+        f"*[QUANT · {sig.conviction_tier}]* {sig.action} {sig.symbol}\n"
+        f"Entry: ₹{sig.entry:,.2f} | SL: ₹{sig.stop_loss:,.2f} | Target: ₹{sig.target:,.2f}\n"
+        f"R:R {sig.risk_reward:.2f}x | Gates {sig.gates_passed}/{sig.gates_total} | Win% {sig.win_prob_pct:.0f}% | EV +₹{sig.expected_value_inr:,.0f}\n"
+        f"Qty: {sig.suggested_qty} | Fees: ₹{sig.estimated_cost_inr:.2f}"
+    )
+    return {"symbol": sym, "text": text, "wa_link": build_wa_me_link(text)}
+
+
+@app.get("/api/indicators/{symbol}")
+def get_symbol_indicators(symbol: str, tail: int = 90) -> Dict[str, Any]:
+    sym = symbol.upper()
+    if sym not in UNIVERSE_BY_SYMBOL:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol {sym}")
+    df = state.data.ohlc_history.get(sym)
+    if df is None:
+        raise HTTPException(status_code=404, detail=f"No OHLC history for {sym}")
+    try:
+        return compute_full_indicators(df, sym, tail=max(25, min(tail, 250)))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/depth/{symbol}")
+def get_symbol_depth(symbol: str) -> Dict[str, Any]:
+    sym = symbol.upper()
+    q = state.data.quotes.get(sym)
+    if not q:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol {sym}")
+    return simulate_market_depth(sym, q.ltp, q.volume)
+
+
+@app.get("/api/costs/preview")
+def preview_indian_costs(symbol: str, side: Side = Side.BUY, quantity: int = 1, price: Optional[float] = None) -> Dict[str, Any]:
+    sym = symbol.upper()
+    spec = UNIVERSE_BY_SYMBOL.get(sym)
+    if not spec:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol {sym}")
+    q = state.data.quotes.get(sym)
+    px = float(price if (price and price > 0) else (q.ltp if q else spec.base_price))
+    buy_cost = calculate_indian_costs(spec.segment, Side.BUY, max(1, quantity), px, state.config.slippage_bps)
+    sell_cost = calculate_indian_costs(spec.segment, Side.SELL, max(1, quantity), px, state.config.slippage_bps)
+    active = buy_cost if side == Side.BUY else sell_cost
+    return {
+        "symbol": sym,
+        "segment": spec.segment.value,
+        "price": round(px, 2),
+        "quantity": max(1, quantity),
+        "side_cost": active.model_dump(),
+        "round_trip_total_inr": round(buy_cost.total_charges + sell_cost.total_charges, 2),
+        "breakeven_move_pct": round(((buy_cost.total_charges + sell_cost.total_charges) / max(px * max(1, quantity), 1e-9)) * 100.0, 3),
+    }
+
+
+@app.get("/api/triggers/exits")
+def get_exit_triggers() -> Dict[str, Any]:
+    positions = state.broker.get_positions(state.data.quotes)
+    exits = evaluate_exit_triggers(positions, state.data.ohlc_history)
+    return {"count": len(exits), "triggers": exits}
+
+
+@app.get("/api/global/preview")
+def get_global_preview() -> Dict[str, Any]:
+    return {"active_market": "IN", "preview_markets": ["US"], "symbols": GLOBAL_PREVIEW_UNIVERSE}
+
+
+class PinVerifyRequest(BaseModel):
+    pin: str = ""
+
+
+@app.post("/api/privacy/verify-pin")
+def verify_privacy_pin(req: PinVerifyRequest) -> Dict[str, Any]:
+    return {"valid": verify_pin(req.pin), "status": get_privacy_status()}
 
 
 @app.get("/api/scanner/intraday")

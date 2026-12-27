@@ -30,8 +30,19 @@ An institutional, **Aladdin-inspired** quantitative research, risk analytics, F&
    - No-lookahead weekly-rebalanced backtester with **realistic Indian statutory costs** (STT, NSE exchange txn charge, SEBI fee, Stamp Duty, GST, brokerage, and slippage).
 
 5. **Pluggable Indian Broker Architecture (`backend/app/adapters/`)**
-   - Active **Paper Trading Engine** with **semi-automated 1-click confirmation queue**.
-   - Ready-to-wire adapter metadata for **Zerodha Kite Connect**, **DhanHQ**, **Angel One SmartAPI**, **Upstox API v2**, and **Fyers API v3**.
+   - Active **Paper Trading Engine** with **semi-automated 1-click confirmation queue** and **`₹10,000 Starter Mode`**.
+   - Ready-to-wire adapter metadata for **DhanHQ**, **Angel One SmartAPI**, **Upstox API v2**, **Fyers API v3** (all free), and **Zerodha Kite Connect** (optional paid).
+
+6. **Full Technical Indicators, Patterns & Order Book (`indicators.py`)**
+   - 25+ indicators: **EMA (9/21/50/200)**, **SMA (20/50/200)**, **Supertrend**, **ADX/+DI/-DI**, **Ichimoku Cloud**, **RSI(14)**, **MACD(12,26,9)**, **Stochastic %K/%D**, **CCI(20)**, **Williams %R**, **ROC(10)**, **MFI(14)**, **Bollinger Bands + TTM Squeeze**, **ATR%**, **VWAP**, **OBV**, **RVOL**, **Standard & Camarilla Pivots**, **52W S/R**, **Candlestick Patterns**, and **5-Level Market Depth**.
+
+7. **7-Gate High-Conviction Profitability Filter & Exit Triggers (`signals.py`, `exit_triggers.py`)**
+   - Filters noisy low-quality setups; promotes only **`A+_TRIGGER`** trades that pass Supertrend, MACD, RSI/Z-score entry zone, ADX/OBV participation, R:R ≥ 2.0x, Market Regime alignment, and positive **Cost-Adjusted Expected Value (EV)** after Indian STT/GST/stamp-duty/slippage.
+   - Monitors open holdings for `STOP_LOSS_HIT`, `TARGET_HIT`, `TRAIL_TO_BREAKEVEN`, `TRAIL_STOP_LOCK_PROFIT`, and `SUPERTREND_REVERSAL`.
+
+8. **WhatsApp-First Zero-Cost Alerts (`alerts.py`)**
+   - **Priority #1: WhatsApp** via **CallMeBot Free Personal API** OR **Meta WhatsApp Cloud API Free Tier** (plus multi-number support via `WHATSAPP_NUMBERS`), AND **1-click `wa.me` deep links** on every alert & signal even with zero API keys!
+   - Backup free channels: **Telegram Bot API**, **Discord Webhook**, **`ntfy.sh`**, and **SQLite `alert_history`**.
 
 ---
 
@@ -43,10 +54,29 @@ QUANT is engineered to run completely free with zero paid software, APIs, or hos
 | :--- | :--- | :--- |
 | **Backend & Risk Engine** | Python 3.12 + FastAPI + NumPy/Pandas/SciPy | **₹0** (Open Source) |
 | **Frontend Terminal** | React 18 + Vite + TypeScript + Recharts | **₹0** (Open Source) |
-| **Market Data Feed** | `yfinance` (NSE, NIFTY, BANKNIFTY, India VIX, Gold/Liquid ETFs) + offline fallback | **₹0** |
-| **Database / Audit Log** | Built-in SQLite (WAL mode) local file | **₹0** |
-| **Alerts & Triggers** | Telegram Bot API, Discord Webhook, `ntfy.sh`, In-App SQLite Log | **₹0** |
+| **Market Data Feed** | `yfinance` (27 Indian NSE/Index/Gold/Silver/ETF/VIX tickers) + offline fallback | **₹0** |
+| **Database / Audit Log** | Built-in SQLite (WAL mode) local file (`data/runtime/quant.db`) | **₹0** |
+| **WhatsApp-First Alerts** | CallMeBot free API / Meta Cloud API free tier / 1-click `wa.me` + Telegram/Discord/`ntfy.sh` | **₹0** |
+| **Standalone Windows EXE** | Built automatically via free GitHub Actions (`windows-latest` + PyInstaller) | **₹0** |
 | **Optional Live Broker API** | DhanHQ / Angel One SmartAPI / Upstox v2 / Fyers v3 (Kite Connect is optional paid) | **₹0** (brokerage/taxes apply only when trading live capital) |
+
+---
+
+## Free WhatsApp Setup (2 Minutes — ₹0)
+
+1. Save **`+34 644 42 54 67`** (CallMeBot) in your phone contacts.
+2. Send this message on WhatsApp:
+   ```text
+   I allow callmebot to send me messages
+   ```
+3. You'll receive a free personal API key.
+4. Copy `.env.example` to `.env` right next to `QUANT.exe` (or repo root) and set:
+   ```env
+   WHATSAPP_NUMBERS=91XXXXXXXXXX
+   CALLMEBOT_API_KEY=your_free_key
+   ALERT_ONLY_A_PLUS=true
+   ```
+   *(Multiple WhatsApp numbers? Use `91XXXXXXXXXX:key1,91YYYYYYYYYY:key2`!)*
 
 ---
 

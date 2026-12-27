@@ -3,9 +3,13 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
+  CandlestickChart,
   CheckCircle2,
   Cpu,
+  Globe,
   Layers,
+  Lock,
+  MessageCircle,
   Play,
   RefreshCw,
   ShieldAlert,
@@ -13,6 +17,7 @@ import {
   TrendingUp,
   XCircle,
 } from 'lucide-react';
+import ChartsAndIndicators from './components/ChartsAndIndicators';
 import {
   Area,
   AreaChart,
@@ -39,7 +44,7 @@ import type {
   Signal,
 } from './types';
 
-type TabKey = 'overview' | 'risk' | 'signals' | 'options' | 'optimizer' | 'execution';
+type TabKey = 'overview' | 'charts' | 'risk' | 'signals' | 'options' | 'optimizer' | 'execution';
 
 const fmtINR = (v: number, compact = false): string => {
   if (!Number.isFinite(v)) return '₹0';
@@ -87,10 +92,13 @@ export default function App() {
   const [btTopN, setBtTopN] = useState(4);
   const [btResult, setBtResult] = useState<BacktestResponse | null>(null);
 
-  // Settings & Scanner state
+  // Settings, Chart & Scanner state
   const [cfgDraft, setCfgDraft] = useState<RiskConfig | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [scannerRows, setScannerRows] = useState<IntradayScannerRow[]>([]);
+  const [onlyAPlus, setOnlyAPlus] = useState(true);
+  const [only10kSignals, setOnly10kSignals] = useState(false);
+  const [chartSymbol, setChartSymbol] = useState('RELIANCE');
 
   const loadScanner = useCallback(async () => {
     const res = await fetch('/api/scanner/intraday');
@@ -455,6 +463,9 @@ export default function App() {
           <button id="nav-overview" className={`nav-btn ${activeTab === 'overview' ? 'active' : ''}`} onClick={() => setActiveTab('overview')}>
             <span className="nav-btn-left"><Activity size={15} /> Command Center</span>
             {pendingCount > 0 && <span className="nav-badge">{pendingCount}</span>}
+          </button>
+          <button id="nav-charts" className={`nav-btn ${activeTab === 'charts' ? 'active' : ''}`} onClick={() => setActiveTab('charts')}>
+            <span className="nav-btn-left"><CandlestickChart size={15} /> Charts & Indicators</span>
           </button>
           <button id="nav-risk" className={`nav-btn ${activeTab === 'risk' ? 'active' : ''}`} onClick={() => setActiveTab('risk')}>
             <span className="nav-btn-left"><ShieldAlert size={15} /> Risk & Stress</span>
@@ -822,13 +833,59 @@ export default function App() {
             </>
           )}
 
+          {/* CHARTS & INDICATORS */}
+          {activeTab === 'charts' && (
+            <ChartsAndIndicators
+              symbols={data.signals.map((s) => s.symbol)}
+              signals={data.signals}
+              initialSymbol={chartSymbol}
+              onToast={showToast}
+              onOrderStaged={async (sym, side, qty, sl, tgt) => {
+                const r = await fetch('/api/orders', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    symbol: sym,
+                    side,
+                    quantity: qty,
+                    stop_loss: sl,
+                    target: tgt,
+                    rationale: `Staged from Charts & Indicators (${sym})`,
+                    execute_immediately: false,
+                  }),
+                });
+                if (r.ok) {
+                  const json = await r.json();
+                  showToast(
+                    json.order?.status === 'REJECTED'
+                      ? `Risk gate blocked ${sym}: ${json.order.rejection_reason}`
+                      : `Staged ${side} ${qty} ${sym} for 1-click confirmation`
+                  );
+                  await fetchDashboard();
+                }
+              }}
+            />
+          )}
+
           {/* ALPHA SIGNALS */}
           {activeTab === 'signals' && (
             <>
               <div className="page-header">
                 <div>
-                  <h1 className="page-title">Multi-Factor Alpha Signals</h1>
-                  <p className="page-sub">Momentum + Trend + Mean Reversion + Quality/Low-Vol · Regime: {regime.display_name}</p>
+                  <h1 className="page-title">7-Gate High-Conviction Alpha Signals</h1>
+                  <p className="page-sub">
+                    Supertrend + MACD + RSI + ADX/OBV + R:R ≥ 2.0 + Regime + Cost-Adjusted EV · Regime: {regime.display_name}
+                  </p>
+                </div>
+                <div className="controls-row">
+                  <label className="toggle-pill">
+                    <input type="checkbox" checked={onlyAPlus} onChange={(e) => setOnlyAPlus(e.target.checked)} />
+                    A+ / A Only (Filter Noise)
+                  </label>
+                  <label className="toggle-pill">
+                    <input type="checkbox" checked={only10kSignals} onChange={(e) => setOnly10kSignals(e.target.checked)} />
+                    ₹10K Friendly Only
+                  </label>
                 </div>
               </div>
 
@@ -838,54 +895,111 @@ export default function App() {
                     <thead>
                       <tr>
                         <th>Symbol</th>
-                        <th>Action</th>
-                        <th>Horizon</th>
-                        <th className="num">Score</th>
+                        <th>Conviction</th>
+                        <th className="num">Gates</th>
+                        <th className="num">Win%</th>
+                        <th className="num">EV (Net)</th>
                         <th className="num">LTP</th>
-                        <th className="num">Stop Loss</th>
+                        <th className="num">SL</th>
                         <th className="num">Target</th>
-                        <th className="num">R:R</th>
-                        <th className="num">RSI(14)</th>
-                        <th className="num">Z(20)</th>
+                        <th className="num">ST</th>
+                        <th className="num">ADX</th>
                         <th className="num">Qty</th>
-                        <th>Action</th>
+                        <th>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {data.signals.map((sig) => (
-                        <tr key={sig.signal_id}>
-                          <td>
-                            <div className="mono" style={{ fontWeight: 600 }}>{sig.symbol}</div>
-                            <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{sig.sector}</div>
-                          </td>
-                          <td>
-                            <span className={`badge ${sig.action.includes('BUY') ? 'buy' : sig.action === 'HOLD' ? 'neutral' : 'sell'}`}>
-                              {sig.action}
-                            </span>
-                          </td>
-                          <td className="secondary">{sig.horizon}</td>
-                          <td className="num"><strong>{sig.composite_score.toFixed(1)}</strong></td>
-                          <td className="num">₹{sig.ltp.toFixed(2)}</td>
-                          <td className="num loss">₹{sig.stop_loss.toFixed(2)}</td>
-                          <td className="num gain">₹{sig.target.toFixed(2)}</td>
-                          <td className="num">{sig.risk_reward.toFixed(2)}x</td>
-                          <td className="num">{sig.rsi_14.toFixed(1)}</td>
-                          <td className="num">{sig.z_score_20 >= 0 ? '+' : ''}{sig.z_score_20.toFixed(2)}</td>
-                          <td className="num">{sig.suggested_qty}</td>
-                          <td>
-                            <button
-                              className="btn btn-primary btn-sm"
-                              onClick={() => handleStageSignal(sig)}
-                              disabled={sig.action === 'AVOID'}
-                            >
-                              Stage Order
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {data.signals
+                        .filter((sig) =>
+                          onlyAPlus ? sig.conviction_tier === 'A+_TRIGGER' || sig.conviction_tier === 'A_WATCH' : true
+                        )
+                        .filter((sig) => (only10kSignals ? sig.affordable_10k !== false : true))
+                        .map((sig) => (
+                          <tr key={sig.signal_id}>
+                            <td>
+                              <div className="mono" style={{ fontWeight: 600 }}>{sig.symbol}</div>
+                              <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                                {sig.sector} · {sig.horizon}
+                              </div>
+                            </td>
+                            <td>
+                              <span
+                                className={`badge ${
+                                  sig.conviction_tier === 'A+_TRIGGER'
+                                    ? 'buy'
+                                    : sig.conviction_tier === 'A_WATCH'
+                                    ? 'warn'
+                                    : sig.conviction_tier === 'FILTERED_OUT'
+                                    ? 'sell'
+                                    : 'neutral'
+                                }`}
+                                title={sig.filter_reasons?.join(' | ') || sig.rationale}
+                              >
+                                {sig.conviction_tier === 'A+_TRIGGER'
+                                  ? 'A+ WHATSAPP'
+                                  : sig.conviction_tier || sig.action}
+                              </span>
+                            </td>
+                            <td className="num">
+                              <strong>{sig.gates_passed ?? 0}/{sig.gates_total ?? 7}</strong>
+                            </td>
+                            <td className="num">{(sig.win_prob_pct ?? 50).toFixed(0)}%</td>
+                            <td className={`num ${(sig.expected_value_inr ?? 0) >= 0 ? 'gain' : 'loss'}`}>
+                              {(sig.expected_value_inr ?? 0) >= 0 ? '+' : ''}₹{(sig.expected_value_inr ?? 0).toFixed(0)}
+                            </td>
+                            <td className="num">₹{sig.ltp.toFixed(2)}</td>
+                            <td className="num loss">₹{sig.stop_loss.toFixed(2)}</td>
+                            <td className="num gain">₹{sig.target.toFixed(2)}</td>
+                            <td className={`num ${sig.supertrend_dir === 'BULL' ? 'gain' : 'loss'}`}>
+                              {sig.supertrend_dir || '—'}
+                            </td>
+                            <td className="num">{(sig.adx_14 ?? 20).toFixed(1)}</td>
+                            <td className="num">{sig.suggested_qty}</td>
+                            <td>
+                              <div style={{ display: 'flex', gap: 5 }}>
+                                <button
+                                  className="btn btn-primary btn-sm"
+                                  onClick={() => handleStageSignal(sig)}
+                                  disabled={sig.action === 'AVOID'}
+                                >
+                                  Stage
+                                </button>
+                                <button
+                                  className="btn btn-sm"
+                                  title="Open Chart & Indicators"
+                                  onClick={() => {
+                                    setChartSymbol(sig.symbol);
+                                    setActiveTab('charts');
+                                  }}
+                                >
+                                  <CandlestickChart size={12} />
+                                </button>
+                                <button
+                                  className="btn btn-gain btn-sm"
+                                  title="Share trigger to WhatsApp"
+                                  onClick={async () => {
+                                    const r = await fetch(`/api/alerts/wa-link?symbol=${sig.symbol}`);
+                                    if (r.ok) {
+                                      const j = await r.json();
+                                      window.open(j.wa_link, '_blank', 'noopener,noreferrer');
+                                    }
+                                  }}
+                                >
+                                  <MessageCircle size={12} />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
                     </tbody>
                   </table>
                 </div>
+                {onlyAPlus &&
+                  data.signals.filter((s) => s.conviction_tier === 'A+_TRIGGER' || s.conviction_tier === 'A_WATCH').length === 0 && (
+                    <div style={{ padding: '14px 4px', color: 'var(--text-muted)', fontSize: 12 }}>
+                      No stocks pass 5+/7 profitability gates right now — QUANT is protecting your capital by staying patient. Toggle off <strong>A+ / A Only</strong> to inspect filtered setups and see why each was blocked.
+                    </div>
+                  )}
               </div>
 
               <div className="panel">
@@ -1380,17 +1494,24 @@ export default function App() {
                 <div className="panel">
                   <div className="panel-header">
                     <div>
-                      <div className="panel-title">Alerts & Triggers ({data.alert_status.cost} Free Stack)</div>
+                      <div className="panel-title">
+                        <MessageCircle size={14} style={{ verticalAlign: 'middle', marginRight: 6, color: 'var(--gain)' }} />
+                        WhatsApp-First Alerts & Triggers ({data.alert_status.cost} Free Stack)
+                      </div>
                       <div className="panel-sub">
-                        Min Signal Score: {data.alert_status.min_signal_score} · Cooldown: {data.alert_status.cooldown_minutes} min · Zero paid APIs required
+                        Mode: <strong>{data.alert_status.whatsapp_mode || '1-Click wa.me Ready'}</strong> ·{' '}
+                        {data.alert_status.whatsapp_numbers_masked && data.alert_status.whatsapp_numbers_masked.length > 0
+                          ? `Targets: ${data.alert_status.whatsapp_numbers_masked.join(', ')}`
+                          : 'Add WHATSAPP_NUMBERS + CALLMEBOT_API_KEY in .env beside QUANT.exe'} ·{' '}
+                        A+ Only: {data.alert_status.only_a_plus ? 'ON (Low Noise)' : 'OFF'}
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
                       <button id="btn-eval-alerts" className="btn btn-primary btn-sm" onClick={handleEvaluateAlerts}>
-                        Scan & Trigger Alerts
+                        Scan A+ & Exit Triggers
                       </button>
-                      <button id="btn-test-alert" className="btn btn-sm" onClick={handleSendTestAlert}>
-                        Send Test Alert
+                      <button id="btn-test-alert" className="btn btn-gain btn-sm" onClick={handleSendTestAlert}>
+                        Test WhatsApp Alert
                       </button>
                     </div>
                   </div>
@@ -1411,18 +1532,26 @@ export default function App() {
                             <th>Category</th>
                             <th>Title</th>
                             <th>Channels</th>
-                            <th>Status</th>
+                            <th>WhatsApp</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {data.alert_history.slice(0, 8).map((a) => (
+                          {data.alert_history.slice(0, 10).map((a) => (
                             <tr key={a.id}>
                               <td className="mono secondary">{a.fired_at_ist}</td>
                               <td><span className={`badge ${a.level === 'CRITICAL' ? 'breach' : a.level === 'WARNING' ? 'warn' : a.level === 'OPPORTUNITY' ? 'buy' : 'neutral'}`}>{a.level}</span></td>
                               <td className="secondary">{a.category}</td>
                               <td>{a.title}</td>
                               <td className="mono secondary">{a.channels}</td>
-                              <td><span className={`badge ${a.delivered_ok ? 'pass' : 'warn'}`}>{a.delivered_ok ? 'OK' : 'PARTIAL'}</span></td>
+                              <td>
+                                {a.wa_link ? (
+                                  <a className="btn btn-gain btn-sm" href={a.wa_link} target="_blank" rel="noopener noreferrer" style={{ textDecoration: 'none' }}>
+                                    Open WA
+                                  </a>
+                                ) : (
+                                  <span className="muted">—</span>
+                                )}
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -1431,6 +1560,59 @@ export default function App() {
                   )}
                 </div>
               )}
+
+              <div className="grid-equal">
+                {data.privacy && (
+                  <div className="panel">
+                    <div className="panel-header">
+                      <div className="panel-title">
+                        <Lock size={14} style={{ verticalAlign: 'middle', marginRight: 6, color: 'var(--accent-blue)' }} />
+                        Privacy & Security Posture
+                      </div>
+                      <span className="badge pass">LOCAL-FIRST</span>
+                    </div>
+                    <div className="table-wrap">
+                      <table>
+                        <tbody>
+                          <tr><td className="secondary">Network Binding</td><td className="mono">{data.privacy.bind_host} (private to your PC)</td></tr>
+                          <tr><td className="secondary">Optional PIN Lock</td><td className="mono">{data.privacy.pin_lock_enabled ? 'ENABLED' : 'OFF (set QUANT_ACCESS_PIN in .env)'}</td></tr>
+                          <tr><td className="secondary">Secrets & API Keys</td><td className="secondary">{data.privacy.secrets_storage}</td></tr>
+                          <tr><td className="secondary">Database Storage</td><td className="secondary">{data.privacy.database_storage}</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {data.global_preview && (
+                  <div className="panel">
+                    <div className="panel-header">
+                      <div className="panel-title">
+                        <Globe size={14} style={{ verticalAlign: 'middle', marginRight: 6, color: 'var(--accent-blue)' }} />
+                        Global Markets Expansion (Ready)
+                      </div>
+                      <span className="badge neutral">PHASE NEXT</span>
+                    </div>
+                    <div className="checks-row" style={{ marginBottom: 8 }}>
+                      <span className="badge buy">ACTIVE: INDIA (NSE / INR ₹)</span>
+                      <span className="badge neutral">READY: US / GLOBAL (USD $)</span>
+                    </div>
+                    <div className="table-wrap">
+                      <table>
+                        <tbody>
+                          {data.global_preview.map((g) => (
+                            <tr key={g.symbol}>
+                              <td className="mono"><strong>{g.symbol}</strong></td>
+                              <td className="secondary">{g.name}</td>
+                              <td className="mono muted">{g.market} · {g.currency}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <div className="panel">
                 <div className="panel-header">

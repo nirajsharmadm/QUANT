@@ -112,10 +112,14 @@ class QuantDatabase:
                     message TEXT NOT NULL,
                     symbol TEXT,
                     channels TEXT NOT NULL,
-                    delivered_ok INTEGER NOT NULL
+                    delivered_ok INTEGER NOT NULL,
+                    wa_link TEXT
                 );
                 """
             )
+            cols = [r["name"] for r in conn.execute("PRAGMA table_info(alert_history)").fetchall()]
+            if "wa_link" not in cols:
+                conn.execute("ALTER TABLE alert_history ADD COLUMN wa_link TEXT")
 
     # --- Settings ---
     def load_config(self) -> Optional[RiskConfig]:
@@ -297,8 +301,8 @@ class QuantDatabase:
             conn.execute(
                 """
                 INSERT INTO alert_history (
-                    fired_at_ist, level, category, title, message, symbol, channels, delivered_ok
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    fired_at_ist, level, category, title, message, symbol, channels, delivered_ok, wa_link
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     str(record.get("fired_at_ist", "")),
@@ -309,6 +313,7 @@ class QuantDatabase:
                     record.get("symbol"),
                     str(record.get("channels", "in_app")),
                     1 if record.get("delivered_ok", True) else 0,
+                    record.get("wa_link"),
                 ),
             )
 

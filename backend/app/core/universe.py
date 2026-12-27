@@ -1,4 +1,8 @@
-"""Curated multi-asset Indian market universe (NSE Equities, Indices, ETFs, Gold, Liquid Bond proxy)."""
+"""Curated multi-asset Indian market universe (NSE Equities, Indices, ETFs, Gold/Silver, Liquid Bond proxy).
+
+Also includes a global-ready preview universe (US/Global) so expanding beyond India later requires
+only a market toggle — zero engine refactoring.
+"""
 
 from __future__ import annotations
 
@@ -158,7 +162,7 @@ UNIVERSE: List[InstrumentSpec] = [
         factor_tilts={"market": 0.68, "momentum": 0.48, "quality": 0.55, "value": -0.05, "size": -0.15, "rates": 0.15},
     ),
     InstrumentSpec(
-        symbol="TATAMOTORS",
+        symbol="TMPV",
         yahoo_symbol="TATAMOTORS.NS",
         name="Tata Motors Ltd",
         segment=Segment.EQ_DELIVERY,
@@ -169,7 +173,104 @@ UNIVERSE: List[InstrumentSpec] = [
         base_price=885.0,
         factor_tilts={"market": 1.35, "momentum": 0.25, "quality": -0.05, "value": 0.35, "size": 0.10, "rates": -0.45},
     ),
-    # Hedges / Commodities / ETFs / Liquid Bonds
+    # Affordable & High-Liquidity ₹10,000-Starter-Friendly NSE Stocks
+    InstrumentSpec(
+        symbol="TATASTEEL",
+        yahoo_symbol="TATASTEEL.NS",
+        name="Tata Steel Ltd",
+        segment=Segment.EQ_DELIVERY,
+        sector="Metals",
+        beta_prior=1.38,
+        annual_vol_prior=0.32,
+        annual_drift_prior=0.145,
+        base_price=152.0,
+        factor_tilts={"market": 1.38, "momentum": 0.20, "quality": 0.05, "value": 0.50, "size": 0.05, "rates": -0.35},
+    ),
+    InstrumentSpec(
+        symbol="POWERGRID",
+        yahoo_symbol="POWERGRID.NS",
+        name="Power Grid Corp. of India",
+        segment=Segment.EQ_DELIVERY,
+        sector="Utilities",
+        beta_prior=0.72,
+        annual_vol_prior=0.21,
+        annual_drift_prior=0.155,
+        base_price=315.0,
+        factor_tilts={"market": 0.72, "momentum": 0.30, "quality": 0.45, "value": 0.45, "size": -0.10, "rates": -0.30},
+    ),
+    InstrumentSpec(
+        symbol="NTPC",
+        yahoo_symbol="NTPC.NS",
+        name="NTPC Ltd",
+        segment=Segment.EQ_DELIVERY,
+        sector="Utilities",
+        beta_prior=0.88,
+        annual_vol_prior=0.24,
+        annual_drift_prior=0.165,
+        base_price=365.0,
+        factor_tilts={"market": 0.88, "momentum": 0.35, "quality": 0.30, "value": 0.45, "size": -0.10, "rates": -0.35},
+    ),
+    InstrumentSpec(
+        symbol="ONGC",
+        yahoo_symbol="ONGC.NS",
+        name="Oil & Natural Gas Corp.",
+        segment=Segment.EQ_DELIVERY,
+        sector="Energy",
+        beta_prior=0.95,
+        annual_vol_prior=0.27,
+        annual_drift_prior=0.14,
+        base_price=268.0,
+        factor_tilts={"market": 0.95, "momentum": 0.20, "quality": 0.25, "value": 0.65, "size": -0.10, "rates": 0.10},
+    ),
+    InstrumentSpec(
+        symbol="COALINDIA",
+        yahoo_symbol="COALINDIA.NS",
+        name="Coal India Ltd",
+        segment=Segment.EQ_DELIVERY,
+        sector="Energy",
+        beta_prior=0.82,
+        annual_vol_prior=0.25,
+        annual_drift_prior=0.16,
+        base_price=415.0,
+        factor_tilts={"market": 0.82, "momentum": 0.28, "quality": 0.40, "value": 0.65, "size": -0.10, "rates": 0.05},
+    ),
+    InstrumentSpec(
+        symbol="WIPRO",
+        yahoo_symbol="WIPRO.NS",
+        name="Wipro Ltd",
+        segment=Segment.EQ_DELIVERY,
+        sector="IT",
+        beta_prior=0.85,
+        annual_vol_prior=0.23,
+        annual_drift_prior=0.125,
+        base_price=298.0,
+        factor_tilts={"market": 0.85, "momentum": 0.18, "quality": 0.40, "value": 0.20, "size": -0.15, "rates": 0.20},
+    ),
+    InstrumentSpec(
+        symbol="BEL",
+        yahoo_symbol="BEL.NS",
+        name="Bharat Electronics Ltd",
+        segment=Segment.EQ_DELIVERY,
+        sector="Defence",
+        beta_prior=1.08,
+        annual_vol_prior=0.28,
+        annual_drift_prior=0.21,
+        base_price=295.0,
+        factor_tilts={"market": 1.08, "momentum": 0.55, "quality": 0.45, "value": 0.10, "size": 0.05, "rates": -0.15},
+    ),
+    InstrumentSpec(
+        symbol="FEDERALBNK",
+        yahoo_symbol="FEDERALBNK.NS",
+        name="Federal Bank Ltd",
+        segment=Segment.EQ_DELIVERY,
+        sector="Financials",
+        beta_prior=1.14,
+        annual_vol_prior=0.26,
+        annual_drift_prior=0.16,
+        base_price=198.0,
+        factor_tilts={"market": 1.14, "momentum": 0.30, "quality": 0.25, "value": 0.45, "size": 0.35, "rates": -0.55},
+    ),
+    # Hedges / Commodities / ETFs / Liquid Bonds (all ₹10,000 friendly!)
     InstrumentSpec(
         symbol="GOLDBEES",
         yahoo_symbol="GOLDBEES.NS",
@@ -184,6 +285,19 @@ UNIVERSE: List[InstrumentSpec] = [
         factor_tilts={"market": -0.12, "momentum": 0.30, "quality": 0.20, "value": 0.0, "size": 0.0, "rates": 0.40},
     ),
     InstrumentSpec(
+        symbol="SILVERBEES",
+        yahoo_symbol="SILVERBEES.NS",
+        name="Nippon India Silver ETF",
+        segment=Segment.COMM,
+        sector="Commodities",
+        beta_prior=0.18,
+        annual_vol_prior=0.22,
+        annual_drift_prior=0.12,
+        base_price=88.5,
+        is_hedge=True,
+        factor_tilts={"market": 0.18, "momentum": 0.35, "quality": 0.10, "value": 0.0, "size": 0.0, "rates": 0.25},
+    ),
+    InstrumentSpec(
         symbol="NIFTYBEES",
         yahoo_symbol="NIFTYBEES.NS",
         name="Nippon India ETF Nifty 50",
@@ -194,6 +308,30 @@ UNIVERSE: List[InstrumentSpec] = [
         annual_drift_prior=0.125,
         base_price=272.0,
         factor_tilts={"market": 1.0, "momentum": 0.10, "quality": 0.25, "value": 0.05, "size": -0.25, "rates": -0.25},
+    ),
+    InstrumentSpec(
+        symbol="BANKBEES",
+        yahoo_symbol="BANKBEES.NS",
+        name="Nippon India ETF Bank BeES",
+        segment=Segment.ETF,
+        sector="Financials",
+        beta_prior=1.16,
+        annual_vol_prior=0.185,
+        annual_drift_prior=0.135,
+        base_price=535.0,
+        factor_tilts={"market": 1.16, "momentum": 0.15, "quality": 0.20, "value": 0.25, "size": -0.15, "rates": -0.60},
+    ),
+    InstrumentSpec(
+        symbol="ITBEES",
+        yahoo_symbol="ITBEES.NS",
+        name="Nippon India ETF Nifty IT",
+        segment=Segment.ETF,
+        sector="IT",
+        beta_prior=0.82,
+        annual_vol_prior=0.21,
+        annual_drift_prior=0.14,
+        base_price=43.5,
+        factor_tilts={"market": 0.82, "momentum": 0.25, "quality": 0.50, "value": -0.05, "size": -0.10, "rates": 0.25},
     ),
     InstrumentSpec(
         symbol="LIQUIDBEES",
@@ -208,6 +346,17 @@ UNIVERSE: List[InstrumentSpec] = [
         is_hedge=True,
         factor_tilts={"market": 0.01, "momentum": 0.0, "quality": 0.90, "value": 0.0, "size": 0.0, "rates": 0.05},
     ),
+]
+
+
+# Global-ready roadmap watchlist (inactive by default while market="IN")
+GLOBAL_PREVIEW_UNIVERSE: List[Dict[str, str]] = [
+    {"symbol": "SPY", "yahoo_symbol": "SPY", "name": "SPDR S&P 500 ETF Trust", "market": "US", "currency": "USD", "sector": "Index"},
+    {"symbol": "QQQ", "yahoo_symbol": "QQQ", "name": "Invesco QQQ Trust", "market": "US", "currency": "USD", "sector": "Tech"},
+    {"symbol": "AAPL", "yahoo_symbol": "AAPL", "name": "Apple Inc.", "market": "US", "currency": "USD", "sector": "Tech"},
+    {"symbol": "MSFT", "yahoo_symbol": "MSFT", "name": "Microsoft Corp.", "market": "US", "currency": "USD", "sector": "Tech"},
+    {"symbol": "NVDA", "yahoo_symbol": "NVDA", "name": "NVIDIA Corp.", "market": "US", "currency": "USD", "sector": "Semiconductors"},
+    {"symbol": "GLD", "yahoo_symbol": "GLD", "name": "SPDR Gold Shares", "market": "US", "currency": "USD", "sector": "Commodities"},
 ]
 
 
