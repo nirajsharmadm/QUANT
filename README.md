@@ -1,0 +1,68 @@
+# QUANT — Indian Market Quant Trading Terminal
+
+An institutional, **Aladdin-inspired** quantitative research, risk analytics, F&O Greeks, backtesting, and semi-automated paper-trading terminal built specifically for **Indian markets (NSE Equities, Index & Stock F&O, ETFs, Gold/Commodities & Liquid hedges)**.
+
+> **Disclaimer:** QUANT is a research, risk-management, and paper-trading platform. It does not guarantee profits or provide SEBI-registered investment advice. Always validate strategies out-of-sample and start with paper trading before connecting live capital.
+
+---
+
+## Core Modules
+
+1. **Aladdin Risk & Stress Engine (`backend/app/engine/risk.py`)**
+   - Parametric, Historical & **Monte Carlo (5,000 correlated paths) VaR** (95% / 99%), **CVaR / Expected Shortfall**, and **10-Day Basel VaR**.
+   - **Component VaR** (risk contribution % per holding), Diversification Ratio, Portfolio Beta vs NIFTY 50, Sharpe, Sortino, Calmar, and Drawdown tracking.
+   - **Factor Exposure Decomposition** (Market, Momentum, Quality, Value, Size, Rates).
+   - **India-Specific Stress Testing**: *2020 COVID Liquidity Shock*, *2008 GFC*, *RBI Hawkish Surprise (+75 bps)*, *FII Outflow & INR Slide*, *Crude Oil Spike (+35%)*, and *Election Event Volatility Spike*.
+   - **Pre-Trade Risk Gatekeeper**: Every order is checked against buying power, circuit breakers, single-position concentration, and sector exposure caps before approval.
+
+2. **F&O Options & Greeks Engine (`backend/app/engine/greeks.py`)**
+   - Black-Scholes-Merton pricing & Greeks (Delta, Gamma, Theta/day, Vega/1%, Rho).
+   - Implied volatility solver (bounded bisection).
+   - NIFTY 50 & BANKNIFTY skew-calibrated option chain snapshot with OI & PCR(OI).
+   - Multi-leg expiry **Payoff Curve** simulator (Short Strangle, Iron Condor, Bull Call Spread).
+
+3. **Market Regime Detector & Alpha Signals (`regime.py`, `signals.py`)**
+   - Classifies the Indian market regime (*Low-Vol Bull*, *High-Vol Bull*, *Range-Bound Mean Reversion*, *Risk-Off Defensive*) using trend slope, realized volatility, India VIX, and breadth.
+   - Multi-factor composite scoring (Momentum + Trend + Mean Reversion + Quality/Low-Vol) with ATR-based Stop-Loss, Target, R:R ratio, and volatility-sized suggested quantity.
+
+4. **Portfolio Optimizer & Walk-Forward Backtester (`optimizer.py`, `backtest.py`)**
+   - Constrained SciPy optimization: *Max Sharpe*, *Risk Parity*, *Min Variance*, *Equal Weight*.
+   - No-lookahead weekly-rebalanced backtester with **realistic Indian statutory costs** (STT, NSE exchange txn charge, SEBI fee, Stamp Duty, GST, brokerage, and slippage).
+
+5. **Pluggable Indian Broker Architecture (`backend/app/adapters/`)**
+   - Active **Paper Trading Engine** with **semi-automated 1-click confirmation queue**.
+   - Ready-to-wire adapter metadata for **Zerodha Kite Connect**, **DhanHQ**, **Angel One SmartAPI**, **Upstox API v2**, and **Fyers API v3**.
+
+---
+
+## Quick Start
+
+```bash
+# 1. Backend setup
+python3 -m venv .venv
+.venv/bin/pip install -r backend/requirements.txt
+
+# 2. Frontend setup
+cd frontend && npm install && cd ..
+
+# 3. Run both servers
+./run.sh
+```
+
+- **Terminal UI:** `http://localhost:5173`
+- **FastAPI Docs:** `http://localhost:8000/docs`
+- **WebSocket Stream:** `ws://localhost:8000/ws/stream`
+
+---
+
+## Run Tests
+
+```bash
+.venv/bin/pytest backend/tests -v
+```
+
+---
+
+## Environment Configuration
+
+Copy `.env.example` to `.env` to customize your starting capital (₹), daily loss/drawdown circuit breakers, sector caps, and future live broker API credentials. **Never commit `.env`.**

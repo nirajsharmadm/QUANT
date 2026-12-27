@@ -1,0 +1,116 @@
+"""Core verification suite for QUANT risk math, Greeks, Indian costs, optimizer, backtester & paper broker."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.adapters.free_data import FreeIndianMarketDataAdapter
+from app.adapters.indian_costs import calculate_indian_costs
+from app.adapters.paper_broker import PaperBroker
+from app.core.config import RiskConfig
+from app.core.models import OrderStatus, Segment, Side
+from app.core.universe import TRADABLE_SYMBOLS
+from app.engine.backtest import run_backtest
+from app.engine.greeks import bs_price_and_greeks, build_option_chain_snapshot, compute_strategy_payoff, implied_volatility
+from app.engine.optimizer import optimize_portfolio
+from app.engine.regime import detect_market_regime
+from app.engine.risk import compute_portfolio_risk_snapshot, pre_trade_risk_check, run_stress_tests
+from app.engine.signals import generate_signals
+
+
+def test_indian_statutory_costs() -> None:
+    deliv = calculate_indian_costs(Segment.EQ_DELIVERY, Side.BUY, 100, 1000.0)
+    assert deliv.turnover == 100_000.0
+    assert deliv.brokerage == 0.0
+    assert deliv.stt == 100.0  # 0.1%
+    assert deliv.total_charges > deliv.stt
+
+    opt = calculate_indian_costs(Segment.OPT, Side.SELL, 75, 120.0)
+    assert opt.brokerage == 20.0
+    assert opt.stt > 0.0
+
+
+def test_black_scholes_greeks_and_iv_roundtrip() -> None:
+    ce = bs_price_and_greeks(spot=24150, strike=24200, time_to_expiry_years=7 / 365, risk_free_rate=0.0675, iv=0.14, option_type="CE")
+    pe = bs_price_and_greeks(spot=24150, strike=24200, time_to_expiry_years=7 / 365, risk_free_rate=0.0675, iv=0.14, option_type="PE")
+    assert 0.0 < ce["delta"] < 1.0
+    assert -1.0 < pe["delta"] < 0.0
+    assert ce["gamma"] > 0.0
+    assert ce["vega"] > 0.0
+
+    solved_iv = implied_volatility(ce["price"], 24150, 24200, 7 / 365, 0.0675, "CE")
+    assert abs(solved_iv - 0.14) < 0.005
+
+    chain = build_option_chain_snapshot("NIFTY50", 24150, vix_pct=14.0, days_to_expiry=7)
+    assert len(chain["chain"]) == 13
+    assert chain["pcr_oi"] > 0
+
+    payoff = compute_strategy_payoff(
+        spot=24150,
+        legs=[
+            {"option_type": "CE", "side": "SELL", "strike": 24400, "premium": 85.0, "lots": 1},
+            {"option_type": "PE", "side": "SELL", "strike": 23900, "premium": 92.0, "lots": 1},
+        ],
+        lot_size=75,
+    )
+    assert len(payoff["curve"]) > 20
+    assert payoff["max_profit_inr"] > 0
+
+
+def test_risk_stress_signals_and_paper_broker() -> None:
+    cfg = RiskConfig(initial_capital_inr=1_000_000.0)
+    data = FreeIndianMarketDataAdapter()
+    broker = PaperBroker(cfg, data.quotes)
+    returns_df = data.get_returns()
+    positions = broker.get_positions(data.quotes)
+    assert len(positions) >= 5
+
+    snapshot, comp_var = compute_portfolio_risk_snapshot(
+        positions,
+        broker.cash_inr,
+        broker.realized_pnl_inr,
+        returns_df,
+        cfg,
+        broker.equity_curve,
+        broker.get_day_pnl(data.quotes),
+    )
+    assert snapshot.nav_inr > 0
+    assert snapshot.var_99_1d_pct >= snapshot.var_95_1d_pct
+    assert snapshot.cvar_99_1d_pct >= 0.0
+    assert len(comp_var) > 0
+
+    stress = run_stress_tests(positions, snapshot.nav_inr)
+    assert len(stress) == 6
+    assert any(s.id == "covid_2020" for s in stress)
+
+    regime = detect_market_regime(returns_df, data.prices_df, data.india_vix)
+    assert regime.label in ("LOW_VOL_BULL", "HIGH_VOL_BULL", "SIDEWAYS_MEAN_REV", "RISK_OFF_BEAR")
+
+    signals = generate_signals(data.prices_df, data.ohlc_history, data.quotes, regime, snapshot.nav_inr, cfg)
+    assert len(signals) == len(TRADABLE_SYMBOLS)
+
+    # Pre-trade risk gate should block absurd oversized BUY
+    checks = pre_trade_risk_check("RELIANCE", Side.BUY, 5000, 1285.0, positions, broker.cash_inr, snapshot.nav_inr, cfg)
+    assert any(not c.passed and c.severity == "BLOCK" for c in checks)
+
+    # Stage & approve a valid order
+    order = broker.stage_or_execute_order("ITC", Side.BUY, 10, data.quotes, rationale="Test order")
+    assert order.status == OrderStatus.PENDING_APPROVAL
+    approved = broker.approve_order(order.order_id, data.quotes)
+    assert approved.status == OrderStatus.FILLED
+
+
+def test_optimizer_and_backtester() -> None:
+    data = FreeIndianMarketDataAdapter()
+    returns_df = data.get_returns()
+    opt = optimize_portfolio(returns_df, TRADABLE_SYMBOLS[:8], method="max_sharpe", max_weight=0.30)
+    total_w = sum(a["weight_pct"] for a in opt["allocations"])
+    assert 99.5 <= total_w <= 100.5
+
+    bt = run_backtest(data.prices_df, strategy="momentum_rotation", initial_capital=1_000_000.0, lookback=20, top_n=4)
+    assert bt["final_equity_inr"] > 0
+    assert bt["total_costs_inr"] > 0
+    assert len(bt["curve"]) > 10
