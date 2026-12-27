@@ -35,6 +35,21 @@ An institutional, **Aladdin-inspired** quantitative research, risk analytics, F&
 
 ---
 
+## ₹0 / Month Zero-Investment Stack
+
+QUANT is engineered to run completely free with zero paid software, APIs, or hosting required:
+
+| Layer | Technology | Cost |
+| :--- | :--- | :--- |
+| **Backend & Risk Engine** | Python 3.12 + FastAPI + NumPy/Pandas/SciPy | **₹0** (Open Source) |
+| **Frontend Terminal** | React 18 + Vite + TypeScript + Recharts | **₹0** (Open Source) |
+| **Market Data Feed** | `yfinance` (NSE, NIFTY, BANKNIFTY, India VIX, Gold/Liquid ETFs) + offline fallback | **₹0** |
+| **Database / Audit Log** | Built-in SQLite (WAL mode) local file | **₹0** |
+| **Alerts & Triggers** | Telegram Bot API, Discord Webhook, `ntfy.sh`, In-App SQLite Log | **₹0** |
+| **Optional Live Broker API** | DhanHQ / Angel One SmartAPI / Upstox v2 / Fyers v3 (Kite Connect is optional paid) | **₹0** (brokerage/taxes apply only when trading live capital) |
+
+---
+
 ## Quick Start
 
 ```bash

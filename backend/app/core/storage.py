@@ -93,6 +93,18 @@ class QuantDatabase:
                     confidence_pct REAL NOT NULL,
                     rationale TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS alert_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    fired_at_ist TEXT NOT NULL,
+                    level TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    symbol TEXT,
+                    channels TEXT NOT NULL,
+                    delivered_ok INTEGER NOT NULL
+                );
                 """
             )
 
@@ -270,6 +282,39 @@ class QuantDatabase:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    # --- Alert History ---
+    def log_alert(self, record: Dict[str, Any]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO alert_history (
+                    fired_at_ist, level, category, title, message, symbol, channels, delivered_ok
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(record.get("fired_at_ist", "")),
+                    str(record.get("level", "INFO")),
+                    str(record.get("category", "SYSTEM")),
+                    str(record.get("title", "")),
+                    str(record.get("message", "")),
+                    record.get("symbol"),
+                    str(record.get("channels", "in_app")),
+                    1 if record.get("delivered_ok", True) else 0,
+                ),
+            )
+
+    def load_alert_history(self, limit: int = 40) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM alert_history ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            result = []
+            for r in rows:
+                d = dict(r)
+                d["delivered_ok"] = bool(d["delivered_ok"])
+                result.append(d)
+            return result
+
     # --- Maintenance & Stats ---
     def clear_trading_tables(self) -> None:
         with self._connect() as conn:
@@ -289,6 +334,7 @@ class QuantDatabase:
                 "orders": int(conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]),
                 "equity_points": int(conn.execute("SELECT COUNT(*) FROM equity_curve").fetchone()[0]),
                 "signal_journal": int(conn.execute("SELECT COUNT(*) FROM signal_journal").fetchone()[0]),
+                "alerts": int(conn.execute("SELECT COUNT(*) FROM alert_history").fetchone()[0]),
             }
         size_kb = round(self.path.stat().st_size / 1024.0, 1) if self.path.exists() else 0.0
         return {

@@ -173,3 +173,36 @@ def test_sqlite_persistence_roundtrip(tmp_path) -> None:
     journal = db2.load_signal_journal(limit=10)
     assert len(journal) == 4
     assert db2.get_stats()["counts"]["signal_journal"] == 4
+
+
+def test_zero_cost_alerts_and_history(tmp_path) -> None:
+    from app.core.alerts import AlertDispatcher
+    from app.core.storage import QuantDatabase
+
+    dispatcher = AlertDispatcher()
+    status = dispatcher.get_status()
+    assert status["cost"] == "₹0 / month"
+    ch_ids = {c["id"] for c in status["channels"]}
+    assert {"in_app", "telegram", "discord", "webhook"}.issubset(ch_ids)
+
+    cfg = RiskConfig(initial_capital_inr=1_000_000.0)
+    data = FreeIndianMarketDataAdapter(provider="synthetic")
+    broker = PaperBroker(cfg, data.quotes)
+    returns_df = data.get_returns()
+    positions = broker.get_positions(data.quotes)
+    risk, _ = compute_portfolio_risk_snapshot(
+        positions, broker.cash_inr, broker.realized_pnl_inr, returns_df, cfg, broker.equity_curve, 0.0
+    )
+    regime = detect_market_regime(returns_df, data.prices_df, data.india_vix)
+    signals = generate_signals(data.prices_df, data.ohlc_history, data.quotes, regime, risk.nav_inr, cfg)
+
+    first = dispatcher.evaluate_triggers(risk, signals, force=True)
+    # Cooldown should suppress duplicate alerts immediately when force=False
+    second = dispatcher.evaluate_triggers(risk, signals, force=False)
+    assert len(second) == 0
+
+    db = QuantDatabase(db_path=tmp_path / "alerts.db")
+    for rec in first:
+        db.log_alert(rec)
+    history = db.load_alert_history(limit=20)
+    assert len(history) == len(first)

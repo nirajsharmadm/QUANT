@@ -219,7 +219,35 @@ export interface StorageStats {
     orders: number;
     equity_points: number;
     signal_journal: number;
+    alerts?: number;
   };
+}
+
+export interface AlertChannel {
+  id: string;
+  name: string;
+  configured: boolean;
+  cost: string;
+  env_vars: string;
+}
+
+export interface AlertStatus {
+  cost: string;
+  min_signal_score: number;
+  cooldown_minutes: number;
+  channels: AlertChannel[];
+}
+
+export interface AlertHistoryEntry {
+  id: number;
+  fired_at_ist: string;
+  level: string;
+  category: string;
+  title: string;
+  message: string;
+  symbol: string | null;
+  channels: string;
+  delivered_ok: boolean;
 }
 
 export interface SignalJournalEntry {
@@ -259,6 +287,8 @@ export interface DashboardPayload {
   market_session?: MarketSession;
   storage?: StorageStats;
   signal_journal?: SignalJournalEntry[];
+  alert_status?: AlertStatus;
+  alert_history?: AlertHistoryEntry[];
 }
 
 export interface OptionChainRow {

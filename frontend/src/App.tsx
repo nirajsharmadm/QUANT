@@ -325,6 +325,25 @@ export default function App() {
     }
   };
 
+  const handleEvaluateAlerts = async () => {
+    const r = await fetch('/api/alerts/evaluate?force=true', { method: 'POST' });
+    if (r.ok) {
+      const json = await r.json();
+      setData(json.dashboard);
+      showToast(`Evaluated triggers: ${json.fired_count} alert(s) fired & logged`);
+    }
+  };
+
+  const handleSendTestAlert = async () => {
+    const r = await fetch('/api/alerts/test', { method: 'POST' });
+    if (r.ok) {
+      const json = await r.json();
+      setData(json.dashboard);
+      const ch = json.delivery?.channels?.join(', ') || 'in_app';
+      showToast(`Test alert sent via: ${ch}`);
+    }
+  };
+
   const tickerSymbols = ['NIFTY50', 'BANKNIFTY', 'RELIANCE', 'HDFCBANK', 'ICICIBANK', 'TCS', 'LT', 'GOLDBEES'];
 
   const factorChartData = useMemo(() => {
@@ -1265,6 +1284,62 @@ export default function App() {
                               <td className="num loss">₹{entry.stop_loss.toFixed(2)}</td>
                               <td className="num gain">₹{entry.target.toFixed(2)}</td>
                               <td className="num">{entry.risk_reward.toFixed(2)}x</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {data.alert_status && (
+                <div className="panel">
+                  <div className="panel-header">
+                    <div>
+                      <div className="panel-title">Alerts & Triggers ({data.alert_status.cost} Free Stack)</div>
+                      <div className="panel-sub">
+                        Min Signal Score: {data.alert_status.min_signal_score} · Cooldown: {data.alert_status.cooldown_minutes} min · Zero paid APIs required
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button id="btn-eval-alerts" className="btn btn-primary btn-sm" onClick={handleEvaluateAlerts}>
+                        Scan & Trigger Alerts
+                      </button>
+                      <button id="btn-test-alert" className="btn btn-sm" onClick={handleSendTestAlert}>
+                        Send Test Alert
+                      </button>
+                    </div>
+                  </div>
+                  <div className="checks-row" style={{ marginBottom: 12 }}>
+                    {data.alert_status.channels.map((ch) => (
+                      <span key={ch.id} className={`badge ${ch.configured ? 'buy' : 'neutral'}`}>
+                        {ch.configured ? 'ACTIVE' : 'SETUP'} · {ch.name} ({ch.cost})
+                      </span>
+                    ))}
+                  </div>
+                  {data.alert_history && data.alert_history.length > 0 && (
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Time (IST)</th>
+                            <th>Level</th>
+                            <th>Category</th>
+                            <th>Title</th>
+                            <th>Channels</th>
+                            <th>Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {data.alert_history.slice(0, 8).map((a) => (
+                            <tr key={a.id}>
+                              <td className="mono secondary">{a.fired_at_ist}</td>
+                              <td><span className={`badge ${a.level === 'CRITICAL' ? 'breach' : a.level === 'WARNING' ? 'warn' : a.level === 'OPPORTUNITY' ? 'buy' : 'neutral'}`}>{a.level}</span></td>
+                              <td className="secondary">{a.category}</td>
+                              <td>{a.title}</td>
+                              <td className="mono secondary">{a.channels}</td>
+                              <td><span className={`badge ${a.delivered_ok ? 'pass' : 'warn'}`}>{a.delivered_ok ? 'OK' : 'PARTIAL'}</span></td>
                             </tr>
                           ))}
                         </tbody>

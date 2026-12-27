@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from app.adapters.free_data import FreeIndianMarketDataAdapter
 from app.adapters.live_brokers import get_broker_adapter, list_all_brokers_status
 from app.adapters.paper_broker import PaperBroker
+from app.core.alerts import AlertDispatcher
 from app.core.config import RiskConfig
 from app.core.market_hours import get_indian_market_status
 from app.core.storage import QuantDatabase
@@ -44,6 +45,7 @@ class TerminalState:
 
     def __init__(self, db: Optional[QuantDatabase] = None) -> None:
         self.db = db or QuantDatabase()
+        self.alert_dispatcher = AlertDispatcher()
         saved_cfg = self.db.load_config()
         self.config = saved_cfg or RiskConfig.from_env()
         if not saved_cfg:
@@ -172,7 +174,13 @@ class TerminalState:
             "pending_orders": [o.model_dump() for o in pending_orders],
             "orders": [o.model_dump() for o in self.broker.orders[:50]],
             "alerts": [a.model_dump() for a in alerts],
-            "brokers": SUPPORTED_BROKERS,
+            "brokers": list_all_brokers_status(),
+            "data_status": self.data.get_status(),
+            "market_session": get_indian_market_status(),
+            "storage": self.db.get_stats(),
+            "signal_journal": self.db.load_signal_journal(limit=25),
+            "alert_status": self.alert_dispatcher.get_status(),
+            "alert_history": self.db.load_alert_history(limit=25),
         }
 
 
@@ -294,6 +302,64 @@ def reset_paper_account() -> Dict[str, Any]:
     state.broker.reset_account(state.data.quotes)
     state._seed_pending_proposals()
     return {"status": "reset", "dashboard": state.build_dashboard()}
+
+
+@app.get("/api/alerts/status")
+def get_alerts_status() -> Dict[str, Any]:
+    return state.alert_dispatcher.get_status()
+
+
+@app.get("/api/alerts/history")
+def get_alerts_history(limit: int = 40) -> Dict[str, Any]:
+    return {"entries": state.db.load_alert_history(limit=max(1, min(limit, 200)))}
+
+
+@app.post("/api/alerts/evaluate")
+def evaluate_alerts(force: bool = True) -> Dict[str, Any]:
+    returns_df = state.data.get_returns()
+    regime = detect_market_regime(returns_df, state.data.prices_df, state.data.india_vix)
+    positions = state.broker.get_positions(state.data.quotes)
+    risk, _ = compute_portfolio_risk_snapshot(
+        positions,
+        state.broker.cash_inr,
+        state.broker.realized_pnl_inr,
+        returns_df,
+        state.config,
+        state.broker.equity_curve,
+        state.broker.get_day_pnl(state.data.quotes),
+    )
+    signals = generate_signals(
+        state.data.prices_df,
+        state.data.ohlc_history,
+        state.data.quotes,
+        regime,
+        risk.nav_inr,
+        state.config,
+    )
+    fired = state.alert_dispatcher.evaluate_triggers(risk, signals, force=force)
+    for rec in fired:
+        state.db.log_alert(rec)
+    return {"fired_count": len(fired), "fired": fired, "dashboard": state.build_dashboard()}
+
+
+@app.post("/api/alerts/test")
+def send_test_alert() -> Dict[str, Any]:
+    now_ist = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
+    title = "QUANT Test Alert (₹0 Free Stack)"
+    msg = "Zero-cost alert pipeline verified. Configure TELEGRAM_BOT_TOKEN, DISCORD_WEBHOOK_URL, or ntfy.sh in .env for mobile push."
+    delivery = state.alert_dispatcher.dispatch(title, msg, level="INFO")
+    record = {
+        "fired_at_ist": now_ist,
+        "level": "INFO",
+        "category": "TEST",
+        "title": title,
+        "message": msg,
+        "symbol": None,
+        "channels": ",".join(delivery["channels"]),
+        "delivered_ok": delivery["delivered_ok"],
+    }
+    state.db.log_alert(record)
+    return {"delivery": delivery, "record": record, "dashboard": state.build_dashboard()}
 
 
 @app.get("/api/brokers")
