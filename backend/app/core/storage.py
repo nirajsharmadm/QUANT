@@ -14,7 +14,16 @@ from app.core.market_hours import IST
 from app.core.models import Order, Signal
 
 
-DEFAULT_DB_PATH = Path(__file__).resolve().parents[3] / "data" / "runtime" / "quant.db"
+import sys
+
+
+def _default_db_path() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "data" / "runtime" / "quant.db"
+    return Path(__file__).resolve().parents[3] / "data" / "runtime" / "quant.db"
+
+
+DEFAULT_DB_PATH = _default_db_path()
 
 
 def _utc_iso() -> str:

@@ -50,7 +50,23 @@ QUANT is engineered to run completely free with zero paid software, APIs, or hos
 
 ---
 
-## Quick Start
+## Windows Desktop App (`QUANT.exe` — ₹0)
+
+Every push to `main` automatically builds a standalone **Windows `QUANT.exe`** via **GitHub Actions (free `windows-latest` runner)** — no Python or Node installation needed on your PC:
+
+1. Open the **Actions** tab on GitHub → click the latest **Build Windows EXE** workflow run.
+2. Scroll to **Artifacts** and download **`QUANT-Windows-EXE`**.
+3. Extract `QUANT.exe` into a folder (e.g. `C:\QUANT\`).
+4. Double-click **`QUANT.exe`** to launch!
+   - First time, Windows SmartScreen may show *"Windows protected your PC"* because it's an unsigned free personal build → click **More info → Run anyway**.
+   - Your SQLite trade history, settings, and alerts persist automatically in `data\runtime\quant.db` right next to `QUANT.exe`.
+   - To enable free phone alerts or broker adapters, place a `.env` file (copied from `.env.example`) right next to `QUANT.exe`.
+
+You can also build `QUANT.exe` locally on Windows by running `build_exe.bat`.
+
+---
+
+## Quick Start (Developer Mode)
 
 ```bash
 # 1. Backend setup
