@@ -31,6 +31,7 @@ import {
 import type {
   BacktestResponse,
   DashboardPayload,
+  IntradayScannerRow,
   OptionChainResponse,
   OptimizerResponse,
   PayoffResponse,
@@ -86,9 +87,18 @@ export default function App() {
   const [btTopN, setBtTopN] = useState(4);
   const [btResult, setBtResult] = useState<BacktestResponse | null>(null);
 
-  // Settings form state
+  // Settings & Scanner state
   const [cfgDraft, setCfgDraft] = useState<RiskConfig | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [scannerRows, setScannerRows] = useState<IntradayScannerRow[]>([]);
+
+  const loadScanner = useCallback(async () => {
+    const res = await fetch('/api/scanner/intraday');
+    if (res.ok) {
+      const json = await res.json();
+      setScannerRows(json.rows || []);
+    }
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -209,8 +219,10 @@ export default function App() {
   useEffect(() => {
     if (activeTab === 'options') {
       loadOptionChainAndPayoff().catch(() => undefined);
+    } else if (activeTab === 'signals') {
+      loadScanner().catch(() => undefined);
     }
-  }, [activeTab, loadOptionChainAndPayoff]);
+  }, [activeTab, loadOptionChainAndPayoff, loadScanner]);
 
   const runOptimizerAction = useCallback(async () => {
     const r = await fetch('/api/optimizer', {
@@ -875,6 +887,54 @@ export default function App() {
                   </table>
                 </div>
               </div>
+
+              <div className="panel">
+                <div className="panel-header">
+                  <div>
+                    <div className="panel-title">Intraday Opportunity Scanner</div>
+                    <div className="panel-sub">Volatility expansion, breakout momentum & mean-reversion Z-score extremes (₹0 free feed)</div>
+                  </div>
+                  <button className="btn btn-sm" onClick={() => loadScanner()}>
+                    <RefreshCw size={12} /> Rescan
+                  </button>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Symbol</th>
+                        <th>Setup</th>
+                        <th>Bias</th>
+                        <th className="num">Heat</th>
+                        <th className="num">Day %</th>
+                        <th className="num">5D %</th>
+                        <th className="num">Z(20)</th>
+                        <th className="num">Vol 5/20</th>
+                        <th className="num">Range/ATR</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {scannerRows.slice(0, 10).map((row) => (
+                        <tr key={row.symbol}>
+                          <td className="mono"><strong>{row.symbol}</strong></td>
+                          <td className="secondary">{row.setup.replace(/_/g, ' ')}</td>
+                          <td>
+                            <span className={`badge ${row.bias.includes('BULL') || row.bias.includes('LONG') ? 'buy' : row.bias.includes('TRIM') ? 'sell' : 'neutral'}`}>
+                              {row.bias}
+                            </span>
+                          </td>
+                          <td className="num warn"><strong>{row.heat_score.toFixed(1)}</strong></td>
+                          <td className={`num ${row.day_change_pct >= 0 ? 'gain' : 'loss'}`}>{fmtPct(row.day_change_pct)}</td>
+                          <td className={`num ${row.ret_5d_pct >= 0 ? 'gain' : 'loss'}`}>{fmtPct(row.ret_5d_pct)}</td>
+                          <td className="num">{row.z_score_20 >= 0 ? '+' : ''}{row.z_score_20.toFixed(2)}</td>
+                          <td className="num">{row.vol_ratio_5_20.toFixed(2)}x</td>
+                          <td className="num">{row.range_expansion.toFixed(2)}x</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </>
           )}
 
@@ -964,6 +1024,29 @@ export default function App() {
                         <div className="kpi-sub mono loss">Min: {fmtINR(payoff.max_loss_inr, true)}</div>
                       </div>
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {chain?.skew_series && chain.skew_series.length > 0 && (
+                <div className="panel">
+                  <div className="panel-header">
+                    <div>
+                      <div className="panel-title">Volatility Smile & Put-Call IV Skew ({chain.symbol})</div>
+                      <div className="panel-sub">Call IV % vs Put IV % across strikes · Max Pain: {chain.max_pain_strike} · Base IV: {chain.base_iv_pct}%</div>
+                    </div>
+                  </div>
+                  <div style={{ width: '100%', height: 220 }}>
+                    <ResponsiveContainer>
+                      <LineChart data={chain.skew_series}>
+                        <CartesianGrid stroke="#1f2937" strokeDasharray="3 3" />
+                        <XAxis dataKey="strike" stroke="#64748b" fontSize={11} />
+                        <YAxis stroke="#64748b" fontSize={11} unit="%" domain={['auto', 'auto']} />
+                        <Tooltip contentStyle={{ background: '#11161f', border: '1px solid #2c384b', fontSize: 12 }} />
+                        <Line type="monotone" dataKey="ce_iv_pct" name="Call IV %" stroke="#10b981" strokeWidth={2} dot={false} />
+                        <Line type="monotone" dataKey="pe_iv_pct" name="Put IV %" stroke="#f43f5e" strokeWidth={2} dot={false} />
+                      </LineChart>
+                    </ResponsiveContainer>
                   </div>
                 </div>
               )}

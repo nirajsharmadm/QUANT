@@ -122,14 +122,43 @@ def build_option_chain_snapshot(
     total_ce_oi = sum(r["ce_oi"] for r in rows)
     total_pe_oi = sum(r["pe_oi"] for r in rows)
     pcr = round(total_pe_oi / max(total_ce_oi, 1), 2)
+
+    # Max Pain: expiry strike minimizing total intrinsic payout to option buyers
+    max_pain_strike = atm
+    min_payout = float("inf")
+    for candidate in rows:
+        k = float(candidate["strike"])
+        payout = sum(
+            max(0.0, k - float(r["strike"])) * int(r["ce_oi"])
+            + max(0.0, float(r["strike"]) - k) * int(r["pe_oi"])
+            for r in rows
+        )
+        if payout < min_payout:
+            min_payout = payout
+            max_pain_strike = int(k)
+
+    skew_series = [
+        {
+            "strike": r["strike"],
+            "ce_iv_pct": r["ce_iv_pct"],
+            "pe_iv_pct": r["pe_iv_pct"],
+            "iv_skew_pct": round(r["pe_iv_pct"] - r["ce_iv_pct"], 2),
+            "ce_oi_lakhs": round(r["ce_oi"] / 1e5, 2),
+            "pe_oi_lakhs": round(r["pe_oi"] / 1e5, 2),
+        }
+        for r in rows
+    ]
+
     return {
         "symbol": symbol.upper(),
         "spot": round(spot, 2),
         "atm_strike": atm,
+        "max_pain_strike": max_pain_strike,
         "lot_size": lot_size,
         "days_to_expiry": days_to_expiry,
         "base_iv_pct": round(base_iv * 100, 2),
         "pcr_oi": pcr,
+        "skew_series": skew_series,
         "chain": rows,
     }
 

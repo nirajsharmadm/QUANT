@@ -206,3 +206,19 @@ def test_zero_cost_alerts_and_history(tmp_path) -> None:
         db.log_alert(rec)
     history = db.load_alert_history(limit=20)
     assert len(history) == len(first)
+
+
+def test_option_skew_max_pain_and_intraday_scanner() -> None:
+    from app.engine.scanner import run_intraday_scanner
+
+    chain = build_option_chain_snapshot("NIFTY50", 24150, vix_pct=13.5, days_to_expiry=7)
+    assert "max_pain_strike" in chain
+    assert "skew_series" in chain
+    assert len(chain["skew_series"]) == len(chain["chain"])
+    assert any(row["strike"] == chain["max_pain_strike"] for row in chain["chain"])
+
+    data = FreeIndianMarketDataAdapter(provider="synthetic")
+    scan = run_intraday_scanner(data.prices_df, data.ohlc_history, data.quotes)
+    assert len(scan) == len(TRADABLE_SYMBOLS)
+    assert scan[0]["heat_score"] >= scan[-1]["heat_score"]
+    assert "setup" in scan[0] and "bias" in scan[0]

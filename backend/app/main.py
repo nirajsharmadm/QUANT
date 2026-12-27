@@ -34,6 +34,7 @@ from app.engine.risk import (
     compute_portfolio_risk_snapshot,
     run_stress_tests,
 )
+from app.engine.scanner import run_intraday_scanner
 from app.engine.signals import generate_signals
 
 
@@ -360,6 +361,20 @@ def send_test_alert() -> Dict[str, Any]:
     }
     state.db.log_alert(record)
     return {"delivery": delivery, "record": record, "dashboard": state.build_dashboard()}
+
+
+@app.get("/api/scanner/intraday")
+def get_intraday_scanner() -> Dict[str, Any]:
+    rows = run_intraday_scanner(
+        prices_df=state.data.prices_df,
+        ohlc_history=state.data.ohlc_history,
+        quotes=state.data.quotes,
+    )
+    return {
+        "timestamp_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST"),
+        "count": len(rows),
+        "rows": rows,
+    }
 
 
 @app.get("/api/brokers")

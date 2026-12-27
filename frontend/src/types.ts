@@ -310,15 +310,42 @@ export interface OptionChainRow {
   pe_vega: number;
 }
 
+export interface OptionSkewPoint {
+  strike: number;
+  ce_iv_pct: number;
+  pe_iv_pct: number;
+  iv_skew_pct: number;
+  ce_oi_lakhs: number;
+  pe_oi_lakhs: number;
+}
+
 export interface OptionChainResponse {
   symbol: string;
   spot: number;
   atm_strike: number;
+  max_pain_strike?: number;
   lot_size: number;
   days_to_expiry: number;
   base_iv_pct: number;
   pcr_oi: number;
+  skew_series?: OptionSkewPoint[];
   chain: OptionChainRow[];
+}
+
+export interface IntradayScannerRow {
+  symbol: string;
+  name: string;
+  sector: string;
+  ltp: number;
+  day_change_pct: number;
+  ret_5d_pct: number;
+  z_score_20: number;
+  atr_pct: number;
+  vol_ratio_5_20: number;
+  range_expansion: number;
+  setup: string;
+  bias: string;
+  heat_score: number;
 }
 
 export interface PayoffResponse {
