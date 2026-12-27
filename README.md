@@ -62,21 +62,18 @@ QUANT is engineered to run completely free with zero paid software, APIs, or hos
 
 ---
 
-## Free WhatsApp Setup (2 Minutes — ₹0)
+## Free WhatsApp Setup (₹0 — Official Sources Only)
 
-1. Save **`+34 644 42 54 67`** (CallMeBot) in your phone contacts.
-2. Send this message on WhatsApp:
-   ```text
-   I allow callmebot to send me messages
-   ```
-3. You'll receive a free personal API key.
-4. Copy `.env.example` to `.env` right next to `QUANT.exe` (or repo root) and set:
-   ```env
-   WHATSAPP_NUMBERS=91XXXXXXXXXX
-   CALLMEBOT_API_KEY=your_free_key
-   ALERT_ONLY_A_PLUS=true
-   ```
-   *(Multiple WhatsApp numbers? Use `91XXXXXXXXXX:key1,91YYYYYYYYYY:key2`!)*
+> **Privacy note:** CallMeBot is an unofficial hobbyist project whose `+34` bot numbers rotate and occasionally fill up. Always check the current active number directly on CallMeBot's official page — **never** message a hardcoded number from memory or third-party posts.
+
+- **Option A — Official Meta WhatsApp Cloud API (Free Tier, safest for WhatsApp):** Create a free app at [developers.facebook.com](https://developers.facebook.com/) and set `WHATSAPP_NUMBERS`, `META_WA_PHONE_NUMBER_ID`, and `META_WA_ACCESS_TOKEN` in `.env` next to `QUANT.exe`.
+- **Option B — CallMeBot (Unofficial Personal Bot, ₹0):** Get the current active bot number from [callmebot.com/blog/free-api-whatsapp-messages](https://www.callmebot.com/blog/free-api-whatsapp-messages/), send `I allow callmebot to send me messages`, then put your key in `.env`:
+  ```env
+  WHATSAPP_NUMBERS=91XXXXXXXXXX
+  CALLMEBOT_API_KEY=your_free_key
+  ALERT_ONLY_A_PLUS=true
+  ```
+- **Option C — Telegram Bot API (₹0 forever, easiest private push):** Create your own private bot via `@BotFather` (no third-party phone numbers or slot limits) and set `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`.
 
 ---
 
