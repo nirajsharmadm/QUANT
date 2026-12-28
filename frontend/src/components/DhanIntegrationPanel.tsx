@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link2, RefreshCw, Search } from 'lucide-react';
+import { KeyRound, Link2, RefreshCw, Search } from 'lucide-react';
 
 interface DhanStatus {
   broker: string;
@@ -27,6 +27,9 @@ export default function DhanIntegrationPanel({ onToast }: Props) {
   const [status, setStatus] = useState<DhanStatus | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [clientIdInput, setClientIdInput] = useState('');
+  const [tokenInput, setTokenInput] = useState('');
   const [connMsg, setConnMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [lookupSym, setLookupSym] = useState('RELIANCE');
   const [lookupRes, setLookupRes] = useState<Record<string, unknown> | null>(null);
@@ -73,6 +76,41 @@ export default function DhanIntegrationPanel({ onToast }: Props) {
     }
   };
 
+  const handleSaveToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tokenInput.trim()) return;
+    setSaving(true);
+    try {
+      const r = await fetch('/api/dhan/credentials', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_id: clientIdInput.trim() || undefined,
+          access_token: tokenInput.trim(),
+          persist_env: true,
+        }),
+      });
+      const json = await r.json();
+      if (r.ok) {
+        setTokenInput('');
+        setClientIdInput('');
+        if (json.status) setStatus(json.status);
+        const c = json.connection;
+        if (c?.ok) {
+          setConnMsg({ ok: true, text: c.message || 'Saved & connected to DhanHQ v2!' });
+          onToast('Dhan token saved locally & connected!');
+        } else {
+          setConnMsg({ ok: false, text: c?.error || 'Saved to .env, but connection check failed.' });
+          onToast('Saved to .env — check token validity');
+        }
+      } else {
+        onToast(json.detail || 'Could not save Dhan token');
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleLookup = async () => {
     const sym = lookupSym.trim().toUpperCase();
     if (!sym) return;
@@ -90,8 +128,8 @@ export default function DhanIntegrationPanel({ onToast }: Props) {
           </div>
           <div className="panel-sub">
             {status?.configured
-              ? `Credentials detected (Client ID: ${status.client_id_masked})`
-              : 'Add DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env right next to QUANT.exe'}
+              ? `Credentials active (Client ID: ${status.client_id_masked})`
+              : 'Paste your Dhan Client ID & 24h Access Token below — saved locally to .env (no Notepad needed!)'}
             {status?.scrip_master
               ? ` · Scrip Master: ${status.scrip_master.indexed_symbols} NSE symbols`
               : ''}
@@ -99,7 +137,7 @@ export default function DhanIntegrationPanel({ onToast }: Props) {
         </div>
         <div className="controls-row">
           <span className={`badge ${status?.configured ? 'buy' : 'neutral'}`}>
-            {status?.configured ? 'KEYS LOADED' : 'NEEDS .ENV'}
+            {status?.configured ? 'KEYS LOADED' : 'NEEDS TOKEN'}
           </span>
           <span className={`badge ${status?.safety?.dry_run !== false ? 'warn' : 'breach'}`}>
             {status?.safety?.dry_run !== false ? 'DRY-RUN SAFE' : 'LIVE ARMED'}
@@ -113,13 +151,40 @@ export default function DhanIntegrationPanel({ onToast }: Props) {
         </div>
       </div>
 
+      {/* Inline Daily Token Updater (Zero Notepad!) */}
+      <form className="controls-row" onSubmit={handleSaveToken} style={{ marginBottom: 12 }}>
+        <div className="field">
+          <label>Dhan Client ID {status?.configured ? '(optional — keep current)' : ''}</label>
+          <input
+            type="text"
+            value={clientIdInput}
+            onChange={(e) => setClientIdInput(e.target.value)}
+            placeholder={status?.client_id_masked || 'Enter Client ID once'}
+            style={{ width: 170 }}
+          />
+        </div>
+        <div className="field" style={{ flex: 1, minWidth: 220 }}>
+          <label>Today&apos;s 24h Dhan Access Token (saved locally to .env)</label>
+          <input
+            type="password"
+            value={tokenInput}
+            onChange={(e) => setTokenInput(e.target.value)}
+            placeholder="Paste token from web.dhan.co → Profile → Access DhanHQ APIs"
+            style={{ width: '100%' }}
+          />
+        </div>
+        <button id="btn-save-dhan-token" type="submit" className="btn btn-gain btn-sm" disabled={saving || !tokenInput.trim()}>
+          <KeyRound size={12} /> {saving ? 'Connecting...' : 'Save & Connect'}
+        </button>
+      </form>
+
       {connMsg && (
         <div className={`cost-box mono ${connMsg.ok ? 'gain' : 'warn'}`} style={{ marginBottom: 10 }}>
           {connMsg.text}
         </div>
       )}
 
-      <div className="controls-row" style={{ marginBottom: 10 }}>
+      <div className="controls-row">
         <div className="field">
           <label>Security ID Lookup</label>
           <input
@@ -140,16 +205,6 @@ export default function DhanIntegrationPanel({ onToast }: Props) {
               : `${String(lookupRes.symbol)} not found — click Sync Scrip Master first`}
           </span>
         )}
-      </div>
-
-      <div className="cost-box" style={{ fontSize: 11.5 }}>
-        <strong>3-Step Dhan Setup (keep tokens strictly local, never commit to GitHub):</strong>
-        <br />
-        1. Log in to <strong>web.dhan.co</strong> → <strong>Profile</strong> → <strong>Access DhanHQ APIs</strong> → generate a 24h <strong>Access Token</strong> and note your <strong>Client ID</strong>.
-        <br />
-        2. Create/edit <code>.env</code> right next to <code>QUANT.exe</code>: <code>DHAN_CLIENT_ID=...</code>, <code>DHAN_ACCESS_TOKEN=...</code>, keep <code>LIVE_DRY_RUN=true</code> &amp; <code>MAX_LIVE_ORDER_INR=10000</code>.
-        <br />
-        3. Restart <code>QUANT.exe</code> → click <strong>Sync Scrip Master</strong> → click <strong>Test Connection</strong>.
       </div>
     </div>
   );

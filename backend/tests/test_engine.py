@@ -409,3 +409,27 @@ def test_dhan_scrip_master_and_adapter(tmp_path) -> None:
     assert payload["exchangeSegment"] == "NSE_EQ"
     assert payload["productType"] == "CNC"
     assert "correlationId" in payload
+
+    # Verify .env updater preserves existing lines cleanly
+    import os
+    from app.adapters.dhan_client import update_dhan_credentials
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("QUANT_MODE=paper\nDHAN_CLIENT_ID=old_id\n", encoding="utf-8")
+    prev_id, prev_tok = os.environ.get("DHAN_CLIENT_ID"), os.environ.get("DHAN_ACCESS_TOKEN")
+    try:
+        res = update_dhan_credentials(client_id="new_id", access_token="dummy_tok_12345", persist_env=True, env_path=env_file)
+        assert res["saved_to_env"] is True
+        text = env_file.read_text(encoding="utf-8")
+        assert "QUANT_MODE=paper" in text
+        assert "DHAN_CLIENT_ID=new_id" in text
+        assert "DHAN_ACCESS_TOKEN=dummy_tok_12345" in text
+    finally:
+        if prev_id is None:
+            os.environ.pop("DHAN_CLIENT_ID", None)
+        else:
+            os.environ["DHAN_CLIENT_ID"] = prev_id
+        if prev_tok is None:
+            os.environ.pop("DHAN_ACCESS_TOKEN", None)
+        else:
+            os.environ["DHAN_ACCESS_TOKEN"] = prev_tok

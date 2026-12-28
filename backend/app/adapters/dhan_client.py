@@ -152,6 +152,62 @@ def is_dhan_configured() -> bool:
     return bool(client_id and token)
 
 
+def _default_env_path() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / ".env"
+    return Path(__file__).resolve().parents[3] / ".env"
+
+
+def update_dhan_credentials(
+    client_id: Optional[str] = None,
+    access_token: Optional[str] = None,
+    persist_env: bool = True,
+    env_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Update DHAN_CLIENT_ID / DHAN_ACCESS_TOKEN in memory (no restart) and optionally persist to local .env."""
+    updates: Dict[str, str] = {}
+    if client_id is not None and client_id.strip():
+        clean_id = client_id.strip()
+        os.environ["DHAN_CLIENT_ID"] = clean_id
+        updates["DHAN_CLIENT_ID"] = clean_id
+    if access_token is not None and access_token.strip():
+        clean_tok = access_token.strip()
+        os.environ["DHAN_ACCESS_TOKEN"] = clean_tok
+        updates["DHAN_ACCESS_TOKEN"] = clean_tok
+
+    saved_to_env = False
+    target = Path(env_path or _default_env_path())
+    if persist_env and updates:
+        existing_lines: List[str] = []
+        if target.is_file():
+            existing_lines = target.read_text(encoding="utf-8", errors="ignore").splitlines()
+        out_lines: List[str] = []
+        seen_keys = set()
+        for line in existing_lines:
+            stripped = line.strip()
+            matched = False
+            for k, v in updates.items():
+                if stripped.startswith(f"{k}="):
+                    out_lines.append(f"{k}={v}")
+                    seen_keys.add(k)
+                    matched = True
+                    break
+            if not matched:
+                out_lines.append(line)
+        for k, v in updates.items():
+            if k not in seen_keys:
+                out_lines.append(f"{k}={v}")
+        target.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        saved_to_env = True
+
+    return {
+        "updated_keys": sorted(updates.keys()),
+        "saved_to_env": saved_to_env,
+        "env_file": target.name,
+        "configured": is_dhan_configured(),
+    }
+
+
 class DhanHQClient:
     """Thin, safe REST client for DhanHQ v2 APIs."""
 

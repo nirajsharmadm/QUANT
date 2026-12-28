@@ -762,6 +762,28 @@ def test_dhan_connection() -> Dict[str, Any]:
     return dhan_client.test_connection()
 
 
+class DhanCredentialsRequest(BaseModel):
+    client_id: Optional[str] = None
+    access_token: str = Field(min_length=5)
+    persist_env: bool = True
+
+
+@app.post("/api/dhan/credentials")
+def save_dhan_credentials(req: DhanCredentialsRequest) -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_client, update_dhan_credentials
+    save_res = update_dhan_credentials(
+        client_id=req.client_id,
+        access_token=req.access_token,
+        persist_env=req.persist_env,
+    )
+    conn = dhan_client.test_connection()
+    return {
+        **save_res,
+        "status": {**dhan_client.get_status(), "safety": get_live_safety_config()},
+        "connection": conn,
+    }
+
+
 @app.get("/api/dhan/funds")
 def get_dhan_funds() -> Dict[str, Any]:
     from app.adapters.dhan_client import dhan_client
