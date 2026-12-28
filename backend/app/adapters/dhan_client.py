@@ -233,7 +233,11 @@ class DhanHQClient:
         }
 
     def get_holdings(self) -> Dict[str, Any]:
-        return self._get("/holdings")
+        res = self._get("/holdings")
+        # DhanHQ v2 returns HTTP 500 with DH-1111 when account simply has zero holdings
+        if not res.get("ok") and "DH-1111" in str(res.get("error", "")):
+            return {"ok": True, "status": "OK", "data": []}
+        return res
 
     def get_positions(self) -> Dict[str, Any]:
         return self._get("/positions")
@@ -263,6 +267,13 @@ class DhanHQClient:
             }
         res = self._post("/marketfeed/ltp", sec_map)
         if not res.get("ok"):
+            if res.get("status_code") == 401:
+                return {
+                    "ok": False,
+                    "status": "DATA_API_NOT_SUBSCRIBED",
+                    "status_code": 401,
+                    "error": "Dhan Market Data API is not enabled on this token. QUANT keeps free yfinance active for ₹0 NSE data.",
+                }
             return res
         raw_data = (res.get("data") or {}).get("data") or {}
         quotes: Dict[str, float] = {}
