@@ -12,7 +12,6 @@ import {
   MessageCircle,
   Play,
   RefreshCw,
-  Search,
   ShieldAlert,
   SlidersHorizontal,
   TrendingUp,
@@ -21,9 +20,11 @@ import {
 import BrokerSafetyPanel from './components/BrokerSafetyPanel';
 import ChartsAndIndicators from './components/ChartsAndIndicators';
 import DhanIntegrationPanel from './components/DhanIntegrationPanel';
+import InstitutionalLabPanel from './components/InstitutionalLabPanel';
 import PinLockScreen from './components/PinLockScreen';
 import SevenGateBacktestPanel from './components/SevenGateBacktestPanel';
 import Stock360Modal from './components/Stock360Modal';
+import StockSearchInput from './components/StockSearchInput';
 import TradeJournalPanel from './components/TradeJournalPanel';
 import {
   Area,
@@ -104,7 +105,6 @@ export default function App() {
   // Settings, Chart, Stress & Scanner state
   const [cfgDraft, setCfgDraft] = useState<RiskConfig | null>(null);
   const [showQuickEdit, setShowQuickEdit] = useState(false);
-  const [globalSearch, setGlobalSearch] = useState('');
   const [stock360Symbol, setStock360Symbol] = useState<string | null>(null);
   const [stressCategory, setStressCategory] = useState<string>('All');
   const [expandedStressId, setExpandedStressId] = useState<string | null>('tariff_war');
@@ -496,45 +496,12 @@ export default function App() {
           </div>
         </div>
 
-        <form
-          style={{ display: 'flex', alignItems: 'center', gap: 6, flex: '0 1 280px', minWidth: 180 }}
-          onSubmit={(e) => {
-            e.preventDefault();
-            const clean = globalSearch.trim().toUpperCase();
-            if (clean) {
-              setStock360Symbol(clean);
-            }
-          }}
-        >
-          <div style={{ position: 'relative', flex: 1 }}>
-            <Search size={12} style={{ position: 'absolute', left: 9, top: '50%', transform: 'translateY(-50%)', color: '#64748b' }} />
-            <input
-              id="global-stock-search"
-              type="text"
-              list="global-nse-list"
-              value={globalSearch}
-              onChange={(e) => setGlobalSearch(e.target.value.toUpperCase())}
-              placeholder="Search any NSE stock (360°)..."
-              style={{
-                width: '100%',
-                padding: '5px 8px 5px 27px',
-                fontSize: 11.5,
-                background: '#0f172a',
-                border: '1px solid #2c384b',
-                borderRadius: 6,
-                color: '#f8fafc',
-              }}
-            />
-            <datalist id="global-nse-list">
-              {Object.keys(data.quotes).sort().map((sym) => (
-                <option key={sym} value={sym} />
-              ))}
-            </datalist>
-          </div>
-          <button type="submit" className="btn btn-primary btn-sm" title="Open Stock 360° Decision Brief">
-            360°
-          </button>
-        </form>
+        <StockSearchInput
+          id="global-stock-search"
+          placeholder="Search any NSE stock or company name..."
+          buttonLabel="360°"
+          onSelect={(sym) => setStock360Symbol(sym)}
+        />
 
         <div className="topbar-meta">
           <span className={`status-chip ${wsConnected ? 'live' : 'warn'}`}>

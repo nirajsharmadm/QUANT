@@ -66,11 +66,13 @@ class DhanScripMaster:
             if exch == "NSE" and seg == "E" and inst in ("EQUITY", "ETF", ""):
                 # Strip optional -EQ suffix if present
                 clean_sym = sym[:-3] if sym.endswith("-EQ") else sym
+                company_name = (row.get("SM_SYMBOL_NAME") or row.get("SEM_CUSTOM_SYMBOL") or clean_sym).strip()
                 entry = {
                     "security_id": sec_id,
                     "exchange_segment": "NSE_EQ",
                     "instrument": inst or "EQUITY",
                     "trading_symbol": sym,
+                    "name": company_name,
                 }
                 mapping[clean_sym] = entry
                 if clean_sym != sym:
@@ -82,6 +84,7 @@ class DhanScripMaster:
                     "exchange_segment": "IDX_I",
                     "instrument": "INDEX",
                     "trading_symbol": sym,
+                    "name": "NIFTY 50 Index" if key == "NIFTY50" else "NIFTY Bank Index",
                 }
         self._nse_eq = mapping
         return len(mapping)
@@ -119,6 +122,71 @@ class DhanScripMaster:
         if alias and alias in self._nse_eq:
             return self._nse_eq[alias]
         return None
+
+    def search(self, query: str, limit: int = 12) -> List[Dict[str, Any]]:
+        """Search 10,000+ NSE stocks/ETFs by ticker, company name, substring, or fuzzy similarity."""
+        from difflib import SequenceMatcher
+
+        q_raw = query.strip()
+        if not q_raw:
+            return []
+        q = q_raw.upper()
+        seen = set()
+        scored: List[tuple[int, float, Dict[str, Any]]] = []
+
+        for sym, info in self._nse_eq.items():
+            if sym.endswith("-EQ"):
+                continue
+            if sym in seen:
+                continue
+            name_u = (info.get("name") or sym).upper()
+            rank = 0
+            sim = 0.0
+            if sym == q:
+                rank = 100
+                sim = 1.0
+            elif sym.startswith(q):
+                rank = 85
+                sim = len(q) / max(len(sym), 1)
+            elif name_u.startswith(q) or f" {q}" in name_u:
+                rank = 75
+                sim = len(q) / max(len(name_u), 1)
+            elif q in sym:
+                rank = 65
+                sim = len(q) / max(len(sym), 1)
+            elif q in name_u:
+                rank = 55
+                sim = len(q) / max(len(name_u), 1)
+            elif len(q) >= 3:
+                # Lightweight fuzzy match for typos like "reilance" or "tatamotor"
+                r_sym = SequenceMatcher(None, q, sym).ratio()
+                if r_sym >= 0.64:
+                    rank = 40
+                    sim = r_sym
+                else:
+                    # Check against first word of company name
+                    first_w = name_u.split()[0] if name_u else ""
+                    if first_w:
+                        r_w = SequenceMatcher(None, q, first_w).ratio()
+                        if r_w >= 0.68:
+                            rank = 35
+                            sim = r_w
+            if rank > 0:
+                seen.add(sym)
+                # Prefer clean EQUITY/ETF/INDEX over odd series
+                inst = info.get("instrument", "EQUITY")
+                bonus = 5 if inst in ("EQUITY", "INDEX") else 2
+                scored.append((rank + bonus, sim, {
+                    "symbol": sym,
+                    "name": info.get("name") or sym,
+                    "security_id": info.get("security_id"),
+                    "exchange_segment": info.get("exchange_segment", "NSE_EQ"),
+                    "instrument": inst,
+                    "source": "dhan_master",
+                }))
+
+        scored.sort(key=lambda x: (-x[0], -x[1], len(x[2]["symbol"])))
+        return [item[2] for item in scored[:limit]]
 
     def status(self) -> Dict[str, Any]:
         return {

@@ -615,6 +615,142 @@ def get_signal_wa_link(symbol: str) -> Dict[str, Any]:
     return {"symbol": sym, "text": text, "wa_link": build_wa_me_link(text)}
 
 
+@app.get("/api/stocks/search")
+def search_nse_stocks(q: str = "", limit: int = 12) -> Dict[str, Any]:
+    """Search ALL NSE stocks/ETFs by ticker, company name, partial match, or typo similarity."""
+    from difflib import SequenceMatcher
+    import httpx
+    from app.adapters.dhan_client import dhan_scrip_master
+
+    query = q.strip()
+    lim = max(1, min(limit, 25))
+    if not query:
+        popular = ["NIFTY50", "BANKNIFTY", "RELIANCE", "HDFCBANK", "ICICIBANK", "TCS", "INFY", "SBIN", "LT", "GOLDBEES", "TMPV", "TATASTEEL"]
+        return {
+            "query": "",
+            "results": [
+                {
+                    "symbol": sym,
+                    "name": UNIVERSE_BY_SYMBOL[sym].name,
+                    "sector": UNIVERSE_BY_SYMBOL[sym].sector,
+                    "exchange_segment": "IDX_I" if sym in ("NIFTY50", "BANKNIFTY") else "NSE_EQ",
+                    "in_universe": True,
+                    "source": "universe",
+                }
+                for sym in popular
+                if sym in UNIVERSE_BY_SYMBOL
+            ],
+        }
+
+    qu = query.upper()
+    results: List[Dict[str, Any]] = []
+    seen = set()
+
+    # 1. Search 27 built-in universe symbols first (ticker, name, sector, fuzzy)
+    uni_scored: List[tuple[int, float, Dict[str, Any]]] = []
+    for sym, spec in UNIVERSE_BY_SYMBOL.items():
+        name_u = spec.name.upper()
+        sec_u = spec.sector.upper()
+        rank = 0
+        sim = 0.0
+        if sym == qu:
+            rank, sim = 120, 1.0
+        elif sym.startswith(qu):
+            rank, sim = 105, len(qu) / max(len(sym), 1)
+        elif name_u.startswith(qu) or f" {qu}" in name_u:
+            rank, sim = 95, len(qu) / max(len(name_u), 1)
+        elif qu in sym or qu in name_u or qu in sec_u:
+            rank, sim = 80, 0.7
+        elif len(qu) >= 3:
+            r_s = SequenceMatcher(None, qu, sym).ratio()
+            if r_s >= 0.62:
+                rank, sim = 55, r_s
+        if rank > 0:
+            uni_scored.append((rank, sim, {
+                "symbol": sym,
+                "name": spec.name,
+                "sector": spec.sector,
+                "exchange_segment": "IDX_I" if sym in ("NIFTY50", "BANKNIFTY") else "NSE_EQ",
+                "in_universe": True,
+                "source": "universe",
+            }))
+    uni_scored.sort(key=lambda x: (-x[0], -x[1]))
+    for _, _, item in uni_scored:
+        results.append(item)
+        seen.add(item["symbol"])
+
+    # 2. Search 10,000+ NSE securities cached in Dhan scrip master (by symbol, company name, fuzzy)
+    dhan_hits = dhan_scrip_master.search(query, limit=lim)
+    for h in dhan_hits:
+        s = h["symbol"]
+        if s not in seen:
+            results.append({**h, "in_universe": s in UNIVERSE_BY_SYMBOL})
+            seen.add(s)
+        if len(results) >= lim:
+            break
+
+    # 3. Free live Yahoo Finance search fallback for brand-new IPOs / renamed tickers / fuzzy names
+    if len(results) < lim and len(query) >= 2:
+        try:
+            with httpx.Client(timeout=3.5, headers={"User-Agent": "Mozilla/5.0"}) as client:
+                r = client.get(
+                    "https://query2.finance.yahoo.com/v1/finance/search",
+                    params={"q": query, "quotesCount": 12, "newsCount": 0},
+                )
+                if r.status_code == 200:
+                    for qitem in (r.json().get("quotes") or []):
+                        y_sym = str(qitem.get("symbol") or "").upper()
+                        if not y_sym.endswith((".NS", ".BO")):
+                            continue
+                        clean_s = y_sym.rsplit(".", 1)[0]
+                        if clean_s in seen:
+                            continue
+                        results.append({
+                            "symbol": clean_s,
+                            "name": qitem.get("longname") or qitem.get("shortname") or clean_s,
+                            "exchange_segment": "NSE_EQ" if y_sym.endswith(".NS") else "BSE_EQ",
+                            "in_universe": clean_s in UNIVERSE_BY_SYMBOL,
+                            "source": "yahoo_search",
+                        })
+                        seen.add(clean_s)
+                        if len(results) >= lim:
+                            break
+        except Exception:
+            pass
+
+    return {"query": query, "count": len(results[:lim]), "results": results[:lim]}
+
+
+@app.get("/api/portfolio/institutional-lab")
+def get_institutional_lab() -> Dict[str, Any]:
+    from app.engine.institutional_lab import build_institutional_lab
+
+    returns_df = state.data.get_returns()
+    regime = detect_market_regime(returns_df, state.data.prices_df, state.data.india_vix)
+    raw_positions = state.broker.get_positions(state.data.quotes)
+    day_pnl = state.broker.get_day_pnl(state.data.quotes)
+    risk, comp_var_map = compute_portfolio_risk_snapshot(
+        positions=raw_positions,
+        cash_inr=state.broker.cash_inr,
+        realized_pnl_inr=state.broker.realized_pnl_inr,
+        returns_df=returns_df,
+        config=state.config,
+        equity_curve=state.broker.equity_curve,
+        day_pnl_inr=day_pnl,
+    )
+    positions = state.broker.get_positions(state.data.quotes, comp_var_map)
+    stress = run_stress_tests(positions, risk.nav_inr)
+    return build_institutional_lab(
+        positions=positions,
+        risk=risk,
+        regime=regime,
+        config=state.config,
+        prices_df=state.data.prices_df,
+        returns_df=returns_df,
+        stress_results=stress,
+    )
+
+
 @app.get("/api/stock/{symbol}/360")
 def get_stock_360(symbol: str) -> Dict[str, Any]:
     from app.engine.stock_360 import build_stock_360_analysis
