@@ -615,6 +615,24 @@ def get_signal_wa_link(symbol: str) -> Dict[str, Any]:
     return {"symbol": sym, "text": text, "wa_link": build_wa_me_link(text)}
 
 
+@app.get("/api/stock/{symbol}/360")
+def get_stock_360(symbol: str) -> Dict[str, Any]:
+    from app.engine.stock_360 import build_stock_360_analysis
+
+    returns_df = state.data.get_returns()
+    regime = detect_market_regime(returns_df, state.data.prices_df, state.data.india_vix)
+    res = build_stock_360_analysis(
+        symbol=symbol,
+        ohlc_history=state.data.ohlc_history,
+        regime=regime,
+        config=state.config,
+        fundamentals_provider=state.fundamentals,
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error", f"Could not analyze {symbol}"))
+    return res
+
+
 # --- Indicators, Fundamentals, MTF, Depth, Costs ---
 @app.get("/api/indicators/{symbol}")
 def get_symbol_indicators(symbol: str, tail: int = 90) -> Dict[str, Any]:

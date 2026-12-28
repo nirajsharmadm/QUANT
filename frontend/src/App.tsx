@@ -12,6 +12,7 @@ import {
   MessageCircle,
   Play,
   RefreshCw,
+  Search,
   ShieldAlert,
   SlidersHorizontal,
   TrendingUp,
@@ -22,6 +23,7 @@ import ChartsAndIndicators from './components/ChartsAndIndicators';
 import DhanIntegrationPanel from './components/DhanIntegrationPanel';
 import PinLockScreen from './components/PinLockScreen';
 import SevenGateBacktestPanel from './components/SevenGateBacktestPanel';
+import Stock360Modal from './components/Stock360Modal';
 import TradeJournalPanel from './components/TradeJournalPanel';
 import {
   Area,
@@ -102,6 +104,8 @@ export default function App() {
   // Settings, Chart, Stress & Scanner state
   const [cfgDraft, setCfgDraft] = useState<RiskConfig | null>(null);
   const [showQuickEdit, setShowQuickEdit] = useState(false);
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [stock360Symbol, setStock360Symbol] = useState<string | null>(null);
   const [stressCategory, setStressCategory] = useState<string>('All');
   const [expandedStressId, setExpandedStressId] = useState<string | null>('tariff_war');
   const [syncing, setSyncing] = useState(false);
@@ -492,6 +496,46 @@ export default function App() {
           </div>
         </div>
 
+        <form
+          style={{ display: 'flex', alignItems: 'center', gap: 6, flex: '0 1 280px', minWidth: 180 }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const clean = globalSearch.trim().toUpperCase();
+            if (clean) {
+              setStock360Symbol(clean);
+            }
+          }}
+        >
+          <div style={{ position: 'relative', flex: 1 }}>
+            <Search size={12} style={{ position: 'absolute', left: 9, top: '50%', transform: 'translateY(-50%)', color: '#64748b' }} />
+            <input
+              id="global-stock-search"
+              type="text"
+              list="global-nse-list"
+              value={globalSearch}
+              onChange={(e) => setGlobalSearch(e.target.value.toUpperCase())}
+              placeholder="Search any NSE stock (360°)..."
+              style={{
+                width: '100%',
+                padding: '5px 8px 5px 27px',
+                fontSize: 11.5,
+                background: '#0f172a',
+                border: '1px solid #2c384b',
+                borderRadius: 6,
+                color: '#f8fafc',
+              }}
+            />
+            <datalist id="global-nse-list">
+              {Object.keys(data.quotes).sort().map((sym) => (
+                <option key={sym} value={sym} />
+              ))}
+            </datalist>
+          </div>
+          <button type="submit" className="btn btn-primary btn-sm" title="Open Stock 360° Decision Brief">
+            360°
+          </button>
+        </form>
+
         <div className="topbar-meta">
           <span className={`status-chip ${wsConnected ? 'live' : 'warn'}`}>
             <span className="status-dot" />
@@ -520,13 +564,19 @@ export default function App() {
         </div>
       </header>
 
-      {/* Live Ticker Tape */}
+      {/* Live Ticker Tape (click any symbol for 360° Decision Brief) */}
       <div className="ticker-tape">
         {tickerSymbols.map((sym) => {
           const q = data.quotes[sym];
           if (!q) return null;
           return (
-            <div className="ticker-item" key={sym}>
+            <div
+              className="ticker-item"
+              key={sym}
+              style={{ cursor: 'pointer' }}
+              title={`Click for ${sym} 360° Analysis & Decision Brief`}
+              onClick={() => setStock360Symbol(sym)}
+            >
               <span className="ticker-sym">{sym}</span>
               <span className="mono">{q.ltp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
               <span className={`mono ${q.change_pct >= 0 ? 'gain' : 'loss'}`}>{fmtPct(q.change_pct)}</span>
@@ -2146,6 +2196,48 @@ export default function App() {
           )}
         </main>
       </div>
+
+      <Stock360Modal
+        symbol={stock360Symbol}
+        onClose={() => setStock360Symbol(null)}
+        onOpenChart={(sym) => {
+          setChartSymbol(sym);
+          setActiveTab('charts');
+        }}
+        onOpenOptions={(sym) => {
+          setOptSymbol(sym);
+          setOptSearch(sym);
+          setActiveTab('options');
+        }}
+        onStageTrade={async (sym, qty, segment, sl, target, rationale) => {
+          try {
+            const r = await fetch('/api/orders', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                symbol: sym,
+                side: 'BUY',
+                quantity: qty,
+                segment,
+                rationale,
+                stop_loss: sl,
+                target,
+                execute_immediately: false,
+              }),
+            });
+            if (r.ok) {
+              const json = await r.json();
+              if (json.dashboard) setData(json.dashboard);
+              showToast(`Staged ${sym} (${qty} qty) for 1-click confirmation`);
+            } else {
+              const err = await r.json().catch(() => ({}));
+              showToast(err.detail || `Could not stage ${sym}`);
+            }
+          } catch {
+            showToast(`Network error staging ${sym}`);
+          }
+        }}
+      />
 
       {toast && (
         <div className="toast">
