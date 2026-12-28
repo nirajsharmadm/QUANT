@@ -730,6 +730,68 @@ def get_single_broker_status(broker_id: str) -> Dict[str, Any]:
     return {"info": adapter.status_info(), "ping": adapter.ping()}
 
 
+# --- DhanHQ v2 Integration ---
+class DhanLtpRequest(BaseModel):
+    symbols: List[str] = Field(default_factory=lambda: ["RELIANCE", "TCS", "TATASTEEL"])
+
+
+@app.get("/api/dhan/status")
+def get_dhan_status() -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_client
+    return {**dhan_client.get_status(), "safety": get_live_safety_config()}
+
+
+@app.post("/api/dhan/sync-scrip-master")
+def sync_dhan_scrip_master(force: bool = True) -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_scrip_master
+    return dhan_scrip_master.sync(force=force)
+
+
+@app.get("/api/dhan/lookup/{symbol}")
+def lookup_dhan_symbol(symbol: str) -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_scrip_master
+    info = dhan_scrip_master.lookup(symbol)
+    if not info:
+        return {"found": False, "symbol": symbol.upper(), "hint": "Sync Dhan scrip master first."}
+    return {"found": True, "symbol": symbol.upper(), **info}
+
+
+@app.get("/api/dhan/test-connection")
+def test_dhan_connection() -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_client
+    return dhan_client.test_connection()
+
+
+@app.get("/api/dhan/funds")
+def get_dhan_funds() -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_client
+    return dhan_client.get_fund_limit()
+
+
+@app.get("/api/dhan/holdings")
+def get_dhan_holdings() -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_client
+    return dhan_client.get_holdings()
+
+
+@app.get("/api/dhan/positions")
+def get_dhan_positions() -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_client
+    return dhan_client.get_positions()
+
+
+@app.get("/api/dhan/orders")
+def get_dhan_orders() -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_client
+    return dhan_client.get_orders()
+
+
+@app.post("/api/dhan/quotes/ltp")
+def get_dhan_ltp(req: DhanLtpRequest) -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_client
+    return dhan_client.get_ltp(req.symbols)
+
+
 # --- Orders ---
 @app.post("/api/orders")
 def stage_order(req: StageOrderRequest) -> Dict[str, Any]:

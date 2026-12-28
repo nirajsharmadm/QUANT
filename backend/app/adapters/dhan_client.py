@@ -1,0 +1,330 @@
+"""DhanHQ v2 REST client and daily scrip-master symbol -> securityId resolver.
+
+Uses lightweight httpx directly (no extra SDK dependency) so QUANT.exe stays small and fast.
+Credentials are read strictly from environment variables (DHAN_CLIENT_ID, DHAN_ACCESS_TOKEN)
+and are NEVER logged, printed, or returned in API responses.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import httpx
+
+
+DHAN_API_BASE = "https://api.dhan.co/v2"
+DHAN_SCRIP_MASTER_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
+
+
+def _default_cache_path() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "data" / "runtime" / "dhan_scrip_master.csv"
+    return Path(__file__).resolve().parents[3] / "data" / "runtime" / "dhan_scrip_master.csv"
+
+
+# Fallback well-known NSE Equity/ETF aliases when scrip master CSV hasn't been synced yet
+_FALLBACK_ALIASES: Dict[str, str] = {
+    "NIFTY50": "NIFTY",
+    "BANKNIFTY": "BANKNIFTY",
+}
+
+
+class DhanScripMaster:
+    """Downloads, caches, and indexes DhanHQ's free daily api-scrip-master.csv."""
+
+    def __init__(self, cache_path: Optional[Path] = None, ttl_seconds: int = 86_400) -> None:
+        self.cache_path = Path(cache_path or _default_cache_path())
+        self.ttl_seconds = ttl_seconds
+        # symbol (upper) -> {"security_id": str, "exchange_segment": str, "instrument": str, "trading_symbol": str}
+        self._nse_eq: Dict[str, Dict[str, str]] = {}
+        self.loaded_at: Optional[float] = None
+        if self.cache_path.is_file():
+            try:
+                self._load_csv_text(self.cache_path.read_text(encoding="utf-8", errors="ignore"))
+                self.loaded_at = self.cache_path.stat().st_mtime
+            except Exception:
+                pass
+
+    def _load_csv_text(self, text: str) -> int:
+        reader = csv.DictReader(io.StringIO(text))
+        mapping: Dict[str, Dict[str, str]] = {}
+        for row in reader:
+            exch = (row.get("SEM_EXM_EXCH_ID") or "").strip().upper()
+            seg = (row.get("SEM_SEGMENT") or "").strip().upper()
+            inst = (row.get("SEM_INSTRUMENT_NAME") or "").strip().upper()
+            sym = (row.get("SEM_TRADING_SYMBOL") or "").strip().upper()
+            sec_id = (row.get("SEM_SMST_SECURITY_ID") or "").strip()
+            if not sym or not sec_id:
+                continue
+            # Prefer NSE Equity (E) rows for stock/ETF resolution
+            if exch == "NSE" and seg == "E" and inst in ("EQUITY", "ETF", ""):
+                # Strip optional -EQ suffix if present
+                clean_sym = sym[:-3] if sym.endswith("-EQ") else sym
+                entry = {
+                    "security_id": sec_id,
+                    "exchange_segment": "NSE_EQ",
+                    "instrument": inst or "EQUITY",
+                    "trading_symbol": sym,
+                }
+                mapping[clean_sym] = entry
+                if clean_sym != sym:
+                    mapping[sym] = entry
+            elif exch == "NSE" and seg == "I" and sym in ("NIFTY", "BANKNIFTY", "NIFTY 50", "NIFTY BANK"):
+                key = "NIFTY50" if "50" in sym or sym == "NIFTY" else "BANKNIFTY"
+                mapping[key] = {
+                    "security_id": sec_id,
+                    "exchange_segment": "IDX_I",
+                    "instrument": "INDEX",
+                    "trading_symbol": sym,
+                }
+        self._nse_eq = mapping
+        return len(mapping)
+
+    def sync(self, force: bool = False, timeout: float = 25.0) -> Dict[str, Any]:
+        """Download fresh scrip master CSV from DhanHQ CDN and index NSE equities/ETFs."""
+        if not force and self.cache_path.is_file() and (time.time() - self.cache_path.stat().st_mtime) < self.ttl_seconds:
+            if not self._nse_eq:
+                self._load_csv_text(self.cache_path.read_text(encoding="utf-8", errors="ignore"))
+            return self.status()
+
+        try:
+            with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+                resp = client.get(DHAN_SCRIP_MASTER_URL)
+                resp.raise_for_status()
+                text = resp.text
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": f"Failed to download Dhan scrip master: {type(exc).__name__}: {str(exc)[:160]}",
+                **self.status(),
+            }
+
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cache_path.write_text(text, encoding="utf-8")
+        count = self._load_csv_text(text)
+        self.loaded_at = time.time()
+        return {"ok": True, "indexed_count": count, **self.status()}
+
+    def lookup(self, symbol: str) -> Optional[Dict[str, str]]:
+        sym = symbol.strip().upper()
+        if sym in self._nse_eq:
+            return self._nse_eq[sym]
+        alias = _FALLBACK_ALIASES.get(sym)
+        if alias and alias in self._nse_eq:
+            return self._nse_eq[alias]
+        return None
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "cached": self.cache_path.is_file(),
+            "cache_file": self.cache_path.name,
+            "indexed_symbols": len(self._nse_eq),
+            "source_url": DHAN_SCRIP_MASTER_URL,
+            "age_hours": round((time.time() - self.loaded_at) / 3600.0, 2) if self.loaded_at else None,
+        }
+
+
+def get_dhan_credentials() -> tuple[str, str]:
+    return (
+        os.getenv("DHAN_CLIENT_ID", "").strip(),
+        os.getenv("DHAN_ACCESS_TOKEN", "").strip(),
+    )
+
+
+def dhan_headers() -> Dict[str, str]:
+    client_id, token = get_dhan_credentials()
+    return {
+        "access-token": token,
+        "client-id": client_id,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+
+def is_dhan_configured() -> bool:
+    client_id, token = get_dhan_credentials()
+    return bool(client_id and token)
+
+
+class DhanHQClient:
+    """Thin, safe REST client for DhanHQ v2 APIs."""
+
+    def __init__(self, scrip_master: Optional[DhanScripMaster] = None, timeout: float = 12.0) -> None:
+        self.scrip_master = scrip_master or DhanScripMaster()
+        self.timeout = timeout
+
+    def _require_creds(self) -> Optional[Dict[str, Any]]:
+        if not is_dhan_configured():
+            client_id, token = get_dhan_credentials()
+            missing = []
+            if not client_id:
+                missing.append("DHAN_CLIENT_ID")
+            if not token:
+                missing.append("DHAN_ACCESS_TOKEN")
+            return {
+                "ok": False,
+                "status": "NOT_CONFIGURED",
+                "error": f"Missing environment variable(s): {', '.join(missing)}",
+            }
+        return None
+
+    def _get(self, path: str) -> Dict[str, Any]:
+        err = self._require_creds()
+        if err:
+            return err
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                resp = client.get(f"{DHAN_API_BASE}{path}", headers=dhan_headers())
+            if resp.status_code == 401:
+                return {"ok": False, "status": "AUTH_FAILED", "status_code": 401, "error": "Invalid or expired DHAN_ACCESS_TOKEN (tokens expire every 24h on Dhan)."}
+            if resp.status_code >= 400:
+                return {"ok": False, "status": "API_ERROR", "status_code": resp.status_code, "error": resp.text[:240]}
+            return {"ok": True, "status": "OK", "data": resp.json()}
+        except Exception as exc:
+            return {"ok": False, "status": "NETWORK_ERROR", "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
+
+    def _post(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        err = self._require_creds()
+        if err:
+            return err
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                resp = client.post(f"{DHAN_API_BASE}{path}", headers=dhan_headers(), json=payload)
+            if resp.status_code == 401:
+                return {"ok": False, "status": "AUTH_FAILED", "status_code": 401, "error": "Invalid or expired DHAN_ACCESS_TOKEN."}
+            if resp.status_code >= 400:
+                return {"ok": False, "status": "API_ERROR", "status_code": resp.status_code, "error": resp.text[:240]}
+            return {"ok": True, "status": "OK", "data": resp.json()}
+        except Exception as exc:
+            return {"ok": False, "status": "NETWORK_ERROR", "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
+
+    def get_fund_limit(self) -> Dict[str, Any]:
+        res = self._get("/fundlimit")
+        if not res.get("ok"):
+            return res
+        d = res.get("data") or {}
+        # Note: DhanHQ v2 intentionally spells this field 'availabelBalance'
+        return {
+            "ok": True,
+            "status": "CONNECTED",
+            "available_balance": float(d.get("availabelBalance", d.get("availableBalance", 0.0)) or 0.0),
+            "sod_limit": float(d.get("sodLimit", 0.0) or 0.0),
+            "utilized_amount": float(d.get("utilizedAmount", 0.0) or 0.0),
+            "collateral_amount": float(d.get("collateralAmount", 0.0) or 0.0),
+            "receivable_amount": float(d.get("receiveableAmount", d.get("receivableAmount", 0.0)) or 0.0),
+            "raw": d,
+        }
+
+    def test_connection(self) -> Dict[str, Any]:
+        funds = self.get_fund_limit()
+        if not funds.get("ok"):
+            return funds
+        return {
+            "ok": True,
+            "status": "CONNECTED",
+            "message": f"Connected to DhanHQ v2! Available balance: ₹{funds['available_balance']:,.2f}",
+            "available_balance": funds["available_balance"],
+        }
+
+    def get_holdings(self) -> Dict[str, Any]:
+        return self._get("/holdings")
+
+    def get_positions(self) -> Dict[str, Any]:
+        return self._get("/positions")
+
+    def get_orders(self) -> Dict[str, Any]:
+        return self._get("/orders")
+
+    def get_ltp(self, symbols: List[str]) -> Dict[str, Any]:
+        sec_map: Dict[str, List[int]] = {}
+        unresolved: List[str] = []
+        id_to_sym: Dict[str, str] = {}
+        for s in symbols:
+            info = self.scrip_master.lookup(s)
+            if not info:
+                unresolved.append(s.upper())
+                continue
+            seg = info["exchange_segment"]
+            sec_id = int(info["security_id"])
+            sec_map.setdefault(seg, []).append(sec_id)
+            id_to_sym[f"{seg}:{sec_id}"] = s.upper()
+        if not sec_map:
+            return {
+                "ok": False,
+                "status": "NO_SECURITY_IDS",
+                "error": "No matching Dhan securityIds found. Click 'Sync Scrip Master' first.",
+                "unresolved": unresolved,
+            }
+        res = self._post("/marketfeed/ltp", sec_map)
+        if not res.get("ok"):
+            return res
+        raw_data = (res.get("data") or {}).get("data") or {}
+        quotes: Dict[str, float] = {}
+        for seg, items in raw_data.items():
+            if not isinstance(items, dict):
+                continue
+            for sec_id, body in items.items():
+                sym = id_to_sym.get(f"{seg}:{sec_id}", sec_id)
+                if isinstance(body, dict) and "last_price" in body:
+                    quotes[sym] = float(body["last_price"])
+        return {"ok": True, "status": "OK", "quotes": quotes, "unresolved": unresolved}
+
+    def place_order(
+        self,
+        symbol: str,
+        transaction_type: str,
+        exchange_segment: str,
+        product_type: str,
+        quantity: int,
+        correlation_id: str,
+        order_type: str = "MARKET",
+        price: float = 0.0,
+    ) -> Dict[str, Any]:
+        info = self.scrip_master.lookup(symbol)
+        if not info:
+            return {
+                "ok": False,
+                "status": "UNKNOWN_SECURITY_ID",
+                "error": f"Security ID for '{symbol}' not found in Dhan scrip master. Sync scrip master first.",
+            }
+        client_id, _ = get_dhan_credentials()
+        payload = {
+            "dhanClientId": client_id,
+            "correlationId": correlation_id,
+            "transactionType": transaction_type.upper(),
+            "exchangeSegment": exchange_segment,
+            "productType": product_type,
+            "orderType": order_type.upper(),
+            "validity": "DAY",
+            "securityId": info["security_id"],
+            "quantity": int(quantity),
+            "disclosedQuantity": 0,
+            "price": round(float(price), 2) if order_type.upper() == "LIMIT" else 0,
+            "triggerPrice": 0,
+            "afterMarketOrder": False,
+        }
+        return self._post("/orders", payload)
+
+    def get_status(self) -> Dict[str, Any]:
+        client_id, _ = get_dhan_credentials()
+        masked_id = f"{'*' * max(0, len(client_id) - 4)}{client_id[-4:]}" if client_id else ""
+        return {
+            "broker": "dhan",
+            "configured": is_dhan_configured(),
+            "client_id_masked": masked_id or None,
+            "base_url": DHAN_API_BASE,
+            "websocket_url": "wss://api-feed.dhan.co?version=2",
+            "scrip_master": self.scrip_master.status(),
+            "required_env_vars": ["DHAN_CLIENT_ID", "DHAN_ACCESS_TOKEN"],
+        }
+
+
+# Shared singleton for FastAPI + DhanHQAdapter
+dhan_scrip_master = DhanScripMaster()
+dhan_client = DhanHQClient(scrip_master=dhan_scrip_master)

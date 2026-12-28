@@ -369,3 +369,43 @@ def test_phase7_institutional_upgrades() -> None:
     # 8. US market hours helper
     us = get_us_market_status()
     assert us["market"] == "US" and us["currency"] == "USD"
+
+
+def test_dhan_scrip_master_and_adapter(tmp_path) -> None:
+    from app.adapters.dhan_client import DhanHQClient, DhanScripMaster
+    from app.adapters.live_brokers import get_broker_adapter
+
+    sample_csv = "\n".join(
+        [
+            "SEM_EXM_EXCH_ID,SEM_SEGMENT,SEM_SMST_SECURITY_ID,SEM_TRADING_SYMBOL,SEM_INSTRUMENT_NAME",
+            "NSE,E,2885,RELIANCE-EQ,EQUITY",
+            "NSE,E,3499,TATASTEEL,EQUITY",
+            "NSE,E,10576,NIFTYBEES,ETF",
+            "NSE,I,13,NIFTY,INDEX",
+        ]
+    )
+    csv_path = tmp_path / "dhan_master.csv"
+    csv_path.write_text(sample_csv, encoding="utf-8")
+
+    master = DhanScripMaster(cache_path=csv_path)
+    rel = master.lookup("RELIANCE")
+    assert rel is not None and rel["security_id"] == "2885" and rel["exchange_segment"] == "NSE_EQ"
+    ts = master.lookup("TATASTEEL")
+    assert ts is not None and ts["security_id"] == "3499"
+    nb = master.lookup("NIFTYBEES")
+    assert nb is not None and nb["security_id"] == "10576"
+    idx = master.lookup("NIFTY50")
+    assert idx is not None and idx["security_id"] == "13" and idx["exchange_segment"] == "IDX_I"
+
+    client = DhanHQClient(scrip_master=master)
+    st = client.get_status()
+    assert st["broker"] == "dhan"
+    assert st["scrip_master"]["indexed_symbols"] >= 4
+
+    # Safe unconfigured test
+    adapter = get_broker_adapter("dhan")
+    assert adapter is not None
+    payload = adapter.build_order_payload("RELIANCE", Side.BUY, Segment.EQ_DELIVERY, 2, 1285.0)
+    assert payload["exchangeSegment"] == "NSE_EQ"
+    assert payload["productType"] == "CNC"
+    assert "correlationId" in payload

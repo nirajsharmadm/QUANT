@@ -238,30 +238,68 @@ class DhanHQAdapter(BaseLiveBrokerAdapter):
     broker_id = "dhan"
     display_name = "DhanHQ API"
     required_env_vars = ["DHAN_CLIENT_ID", "DHAN_ACCESS_TOKEN"]
-    api_cost = "Free Data/Trading API"
+    api_cost = "Free Trading API"
     base_url = "https://api.dhan.co/v2"
-    notes = "Free option-chain API & fast WebSockets — recommended ₹0 live broker for NSE/F&O."
+    notes = "DhanHQ v2 integrated (scrip master + funds + holdings + positions + guarded orders). Note: check Dhan pricing for Market Data APIs."
+
+    def ping(self) -> Dict[str, Any]:
+        from app.adapters.dhan_client import dhan_client
+        if not self.is_configured:
+            return super().ping()
+        return dhan_client.test_connection()
 
     def build_order_payload(self, symbol: str, side: Side, segment: Segment, quantity: int, price: float) -> Dict[str, Any]:
+        from app.adapters.dhan_client import dhan_scrip_master
+        info = dhan_scrip_master.lookup(symbol)
+        exch_seg = "NSE_FNO" if segment in (Segment.FUT, Segment.OPT) else (info["exchange_segment"] if info else "NSE_EQ")
         return {
             "dhanClientId": "CONFIGURED_FROM_ENV",
+            "correlationId": make_idempotency_key(symbol, side, quantity, price),
             "transactionType": side.value,
-            "exchangeSegment": "NSE_FNO" if segment in (Segment.FUT, Segment.OPT) else "NSE_EQ",
+            "exchangeSegment": exch_seg,
             "productType": "CNC" if segment in (Segment.EQ_DELIVERY, Segment.ETF, Segment.BOND, Segment.COMM) else "INTRADAY",
             "orderType": "MARKET",
             "validity": "DAY",
             "tradingSymbol": symbol,
-            "securityId": "LOOKUP_FROM_DHAN_SCRIP_MASTER_CSV",
+            "securityId": info["security_id"] if info else "SYNC_SCRIP_MASTER_FIRST",
             "quantity": quantity,
         }
 
     def place_order(self, symbol: str, side: Side, segment: Segment, quantity: int, price: float, rationale: str = "") -> Order:
+        from app.adapters.dhan_client import dhan_client
         blocked = self._guard_live_order(symbol, side, segment, quantity, price, rationale)
         if blocked:
             return blocked
-        return self._build_rejected_order(
-            symbol, side, segment, quantity, price,
-            "DhanHQ requires daily scrip-master securityId lookup before live routing (dry-run builder active).", rationale,
+        exch_seg = "NSE_FNO" if segment in (Segment.FUT, Segment.OPT) else "NSE_EQ"
+        product = "CNC" if segment in (Segment.EQ_DELIVERY, Segment.ETF, Segment.BOND, Segment.COMM) else "INTRADAY"
+        corr_id = make_idempotency_key(symbol, side, quantity, price)
+        res = dhan_client.place_order(
+            symbol=symbol,
+            transaction_type=side.value,
+            exchange_segment=exch_seg,
+            product_type=product,
+            quantity=quantity,
+            correlation_id=corr_id,
+            order_type="MARKET",
+            price=price,
+        )
+        if not res.get("ok"):
+            return self._build_rejected_order(
+                symbol, side, segment, quantity, price, f"DhanHQ error: {res.get('error', res.get('status'))}", rationale
+            )
+        order_data = res.get("data") or {}
+        return Order(
+            order_id=str(order_data.get("orderId", corr_id)),
+            symbol=symbol,
+            side=side,
+            segment=segment,
+            quantity=quantity,
+            order_type=OrderType.MARKET,
+            price=round(price, 2),
+            estimated_value=round(quantity * price, 2),
+            status=OrderStatus.FILLED,
+            rationale=rationale,
+            cost_breakdown=calculate_indian_costs(segment, side, quantity, price),
         )
 
 

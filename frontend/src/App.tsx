@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import BrokerSafetyPanel from './components/BrokerSafetyPanel';
 import ChartsAndIndicators from './components/ChartsAndIndicators';
+import DhanIntegrationPanel from './components/DhanIntegrationPanel';
 import PinLockScreen from './components/PinLockScreen';
 import SevenGateBacktestPanel from './components/SevenGateBacktestPanel';
 import TradeJournalPanel from './components/TradeJournalPanel';
@@ -1656,6 +1657,8 @@ export default function App() {
                 journalStats={data.journal_stats}
                 macroEvents={data.macro_events}
               />
+
+              <DhanIntegrationPanel onToast={showToast} />
 
               <BrokerSafetyPanel
                 symbols={data.signals.map((s) => s.symbol)}
