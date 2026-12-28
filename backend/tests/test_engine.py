@@ -83,7 +83,10 @@ def test_risk_stress_signals_and_paper_broker() -> None:
     assert len(comp_var) > 0
 
     stress = run_stress_tests(positions, snapshot.nav_inr)
-    assert len(stress) == 6
+    assert len(stress) == 12
+    stress_ids = {s.id for s in stress}
+    assert {"tariff_war", "geopolitical_war", "political_instability"}.issubset(stress_ids)
+    assert all(s.playbook for s in stress)
     assert any(s.id == "covid_2020" for s in stress)
 
     regime = detect_market_regime(returns_df, data.prices_df, data.india_vix)

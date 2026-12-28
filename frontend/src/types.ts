@@ -156,6 +156,12 @@ export interface StressScenario {
   best_hedge: string;
   best_hedge_impact_inr: number;
   survival_status: string;
+  probability_tier?: string;
+  duration_est?: string;
+  affected_sectors?: string[];
+  beneficiary_sectors?: string[];
+  historical_analog?: string;
+  playbook?: string;
 }
 
 export interface RiskSnapshot {

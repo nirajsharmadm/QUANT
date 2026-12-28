@@ -936,18 +936,21 @@ def get_iv_metrics() -> Dict[str, Any]:
 
 @app.get("/api/options/chain")
 def get_option_chain(symbol: str = "NIFTY50", dte: int = 7) -> Dict[str, Any]:
-    sym = symbol.upper()
-    if sym not in ("NIFTY50", "BANKNIFTY"):
-        sym = "NIFTY50"
+    sym = symbol.strip().upper()
+    if sym not in UNIVERSE_BY_SYMBOL:
+        raise HTTPException(status_code=404, detail=f"Symbol '{sym}' not in NSE universe. Try NIFTY50, BANKNIFTY, RELIANCE, HDFCBANK, TCS, INFY, etc.")
     spec = UNIVERSE_BY_SYMBOL[sym]
-    spot = state.data.quotes[sym].ltp
+    q = state.data.quotes.get(sym)
+    spot = float(q.ltp if q else spec.base_price)
+    # Slightly higher base IV for individual equities vs broad index
+    base_vix = state.data.india_vix if sym in ("NIFTY50", "BANKNIFTY") else max(state.data.india_vix * 1.35, 18.0)
     chain = build_option_chain_snapshot(
         symbol=sym,
         spot=spot,
-        vix_pct=state.data.india_vix,
+        vix_pct=base_vix,
         days_to_expiry=max(1, min(dte, 90)),
         risk_free_rate=state.config.risk_free_rate,
-        lot_size=spec.lot_size,
+        lot_size=max(1, spec.lot_size),
     )
     chain["iv_metrics"] = state.data.get_iv_metrics()
     return chain
@@ -955,11 +958,12 @@ def get_option_chain(symbol: str = "NIFTY50", dte: int = 7) -> Dict[str, Any]:
 
 @app.post("/api/options/payoff")
 def get_option_payoff(req: PayoffRequest) -> Dict[str, Any]:
-    sym = req.symbol.upper() if req.symbol.upper() in ("NIFTY50", "BANKNIFTY") else "NIFTY50"
-    spec = UNIVERSE_BY_SYMBOL[sym]
-    spot = state.data.quotes[sym].ltp
+    sym = req.symbol.strip().upper()
+    spec = UNIVERSE_BY_SYMBOL.get(sym) or UNIVERSE_BY_SYMBOL["NIFTY50"]
+    q = state.data.quotes.get(spec.symbol)
+    spot = float(q.ltp if q else spec.base_price)
     legs = [l.model_dump() for l in req.legs]
-    return compute_strategy_payoff(spot=spot, legs=legs, lot_size=spec.lot_size)
+    return compute_strategy_payoff(spot=spot, legs=legs, lot_size=max(1, spec.lot_size))
 
 
 # --- Optimizer & Backtesters ---

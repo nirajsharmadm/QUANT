@@ -86,8 +86,22 @@ def build_option_chain_snapshot(
     risk_free_rate: float = 0.0675,
     lot_size: int = 75,
 ) -> Dict[str, Any]:
-    """Generate a volatility-skewed NSE index option chain snapshot with Greeks."""
-    step = 100 if symbol.upper() == "BANKNIFTY" else 50
+    """Generate a volatility-skewed NSE index or equity option chain snapshot with Greeks."""
+    sym_u = symbol.upper()
+    if sym_u == "BANKNIFTY":
+        step = 100.0
+    elif sym_u == "NIFTY50":
+        step = 50.0
+    elif spot >= 5000:
+        step = 100.0
+    elif spot >= 2000:
+        step = 50.0
+    elif spot >= 500:
+        step = 10.0
+    elif spot >= 150:
+        step = 5.0
+    else:
+        step = 2.0
     atm = round(spot / step) * step
     t = max(days_to_expiry, 1) / 365.0
     base_iv = max(vix_pct, 8.0) / 100.0

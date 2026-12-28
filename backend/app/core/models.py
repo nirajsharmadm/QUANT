@@ -196,7 +196,7 @@ class RegimeState(BaseModel):
 class StressScenarioResult(BaseModel):
     id: str
     name: str
-    category: str  # Historical | Macro | Volatility
+    category: str  # Historical | Macro | Volatility | Trade / Tariffs | Geopolitics | Political | Credit
     description: str
     nifty_shock_pct: float
     vix_shock_pts: float
@@ -208,6 +208,12 @@ class StressScenarioResult(BaseModel):
     best_hedge: str
     best_hedge_impact_inr: float
     survival_status: str  # PASS | BREACH | WARNING
+    probability_tier: str = "Medium"
+    duration_est: str = "2–6 Weeks"
+    affected_sectors: List[str] = Field(default_factory=list)
+    beneficiary_sectors: List[str] = Field(default_factory=list)
+    historical_analog: str = ""
+    playbook: str = ""
 
 
 class RiskSnapshot(BaseModel):

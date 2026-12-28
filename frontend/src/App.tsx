@@ -83,7 +83,8 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   // Options state
-  const [optSymbol, setOptSymbol] = useState<'NIFTY50' | 'BANKNIFTY'>('NIFTY50');
+  const [optSymbol, setOptSymbol] = useState<string>('NIFTY50');
+  const [optSearch, setOptSearch] = useState<string>('');
   const [optDte, setOptDte] = useState(7);
   const [optStrategy, setOptStrategy] = useState<'short_strangle' | 'iron_condor' | 'bull_call_spread'>('short_strangle');
   const [chain, setChain] = useState<OptionChainResponse | null>(null);
@@ -98,8 +99,11 @@ export default function App() {
   const [btTopN, setBtTopN] = useState(4);
   const [btResult, setBtResult] = useState<BacktestResponse | null>(null);
 
-  // Settings, Chart & Scanner state
+  // Settings, Chart, Stress & Scanner state
   const [cfgDraft, setCfgDraft] = useState<RiskConfig | null>(null);
+  const [showQuickEdit, setShowQuickEdit] = useState(false);
+  const [stressCategory, setStressCategory] = useState<string>('All');
+  const [expandedStressId, setExpandedStressId] = useState<string | null>('tariff_war');
   const [syncing, setSyncing] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
@@ -213,8 +217,12 @@ export default function App() {
   }, [fetchDashboard]);
 
   const loadOptionChainAndPayoff = useCallback(async () => {
-    const r = await fetch(`/api/options/chain?symbol=${optSymbol}&dte=${optDte}`);
-    if (!r.ok) return;
+    const r = await fetch(`/api/options/chain?symbol=${encodeURIComponent(optSymbol)}&dte=${optDte}`);
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({}));
+      showToast(err.detail || `No option chain found for ${optSymbol}`);
+      return;
+    }
     const c: OptionChainResponse = await r.json();
     setChain(c);
     const atmIdx = c.chain.findIndex((row) => row.is_atm);
@@ -255,7 +263,7 @@ export default function App() {
     if (pr.ok) {
       setPayoff(await pr.json());
     }
-  }, [optSymbol, optDte, optStrategy]);
+  }, [optSymbol, optDte, optStrategy, showToast]);
 
   useEffect(() => {
     if (activeTab === 'options') {
@@ -586,10 +594,120 @@ export default function App() {
                   <h1 className="page-title">Portfolio Command Center</h1>
                   <p className="page-sub">{regime.description} · Bias: {regime.strategy_bias}</p>
                 </div>
-                <button className="btn btn-sm" onClick={() => fetchDashboard(true)} disabled={refreshing}>
-                  <RefreshCw size={13} /> {refreshing ? 'Refreshing...' : 'Refresh Snapshot'}
-                </button>
+                <div className="controls-row">
+                  <button className="btn btn-primary btn-sm" onClick={() => setShowQuickEdit((v) => !v)}>
+                    <SlidersHorizontal size={13} /> {showQuickEdit ? 'Close Editor' : 'Edit Capital / Limits'}
+                  </button>
+                  <button className="btn btn-sm" onClick={() => fetchDashboard(true)} disabled={refreshing}>
+                    <RefreshCw size={13} /> {refreshing ? 'Refreshing...' : 'Refresh Snapshot'}
+                  </button>
+                </div>
               </div>
+
+              {showQuickEdit && cfgDraft && (
+                <form
+                  className="panel"
+                  style={{ marginBottom: 14, borderColor: 'rgba(56, 189, 248, 0.35)' }}
+                  onSubmit={async (e) => {
+                    await handleSaveSettings(e);
+                    setShowQuickEdit(false);
+                  }}
+                >
+                  <div className="panel-header" style={{ marginBottom: 10 }}>
+                    <div>
+                      <div className="panel-title">Quick Edit Capital & Risk Limits</div>
+                      <div className="panel-sub">Change your paper capital (e.g. ₹10,000 starter test) and safety caps instantly</div>
+                    </div>
+                    <div className="controls-row">
+                      {[10000, 25000, 50000, 100000, 1000000].map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          className={`btn btn-sm ${cfgDraft.initial_capital_inr === amt ? 'btn-primary' : ''}`}
+                          onClick={() => setCfgDraft({ ...cfgDraft, initial_capital_inr: amt })}
+                        >
+                          {amt >= 100000 ? `₹${amt / 100000}L` : `₹${(amt / 1000).toFixed(0)}K`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="controls-row" style={{ flexWrap: 'wrap', gap: 12 }}>
+                    <div className="field">
+                      <label>Starting Capital (₹)</label>
+                      <input
+                        type="number"
+                        min={1000}
+                        step={1000}
+                        value={cfgDraft.initial_capital_inr}
+                        onChange={(e) => setCfgDraft({ ...cfgDraft, initial_capital_inr: Number(e.target.value) || 10000 })}
+                        style={{ width: 140 }}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Max Position (%)</label>
+                      <input
+                        type="number"
+                        min={5}
+                        max={100}
+                        step={1}
+                        value={cfgDraft.max_single_position_pct}
+                        onChange={(e) => setCfgDraft({ ...cfgDraft, max_single_position_pct: Number(e.target.value) || 20 })}
+                        style={{ width: 100 }}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Max Sector (%)</label>
+                      <input
+                        type="number"
+                        min={10}
+                        max={100}
+                        step={1}
+                        value={cfgDraft.max_sector_exposure_pct}
+                        onChange={(e) => setCfgDraft({ ...cfgDraft, max_sector_exposure_pct: Number(e.target.value) || 35 })}
+                        style={{ width: 100 }}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Daily Loss Limit (%)</label>
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={20}
+                        step={0.5}
+                        value={cfgDraft.max_daily_loss_pct}
+                        onChange={(e) => setCfgDraft({ ...cfgDraft, max_daily_loss_pct: Number(e.target.value) || 2 })}
+                        style={{ width: 110 }}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Max Drawdown (%)</label>
+                      <input
+                        type="number"
+                        min={2}
+                        max={40}
+                        step={1}
+                        value={cfgDraft.max_drawdown_limit_pct}
+                        onChange={(e) => setCfgDraft({ ...cfgDraft, max_drawdown_limit_pct: Number(e.target.value) || 10 })}
+                        style={{ width: 110 }}
+                      />
+                    </div>
+                    <button type="submit" className="btn btn-gain btn-sm" style={{ alignSelf: 'flex-end' }}>
+                      <CheckCircle2 size={12} /> Save & Apply
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-loss btn-sm"
+                      style={{ alignSelf: 'flex-end' }}
+                      onClick={() => {
+                        handleResetAccount();
+                        setShowQuickEdit(false);
+                      }}
+                    >
+                      Reset Paper Account
+                    </button>
+                  </div>
+                </form>
+              )}
 
               <section className="kpi-grid">
                 <div className="kpi-card">
@@ -713,11 +831,29 @@ export default function App() {
                 <div className="panel-header">
                   <div>
                     <div className="panel-title">Active Holdings & Risk Contribution</div>
-                    <div className="panel-sub">Component VaR shows each position's share of total portfolio risk</div>
+                    <div className="panel-sub">Plain-English view of how much money and how much risk each holding adds to your portfolio</div>
                   </div>
                   <span className="mono secondary" style={{ fontSize: 11 }}>
-                    Gross Exposure: {risk.gross_exposure_pct.toFixed(1)}%
+                    Invested: {risk.gross_exposure_pct.toFixed(1)}% · Cash: {(100 - risk.gross_exposure_pct).toFixed(1)}%
                   </span>
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: 14,
+                    padding: '8px 12px',
+                    marginBottom: 10,
+                    background: 'rgba(15, 23, 42, 0.55)',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: 6,
+                    fontSize: 11.5,
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <span><strong style={{ color: 'var(--text-primary)' }}>Weight:</strong> % of your total money in this stock</span>
+                  <span><strong style={{ color: 'var(--text-primary)' }}>Speed vs Nifty (Beta):</strong> <code>1.0</code> = moves like Nifty, <code>&gt;1.15</code> = aggressive, <code>&lt;0.3</code> = defensive hedge</span>
+                  <span><strong style={{ color: 'var(--text-primary)' }}>Risk Share:</strong> % of your total portfolio downside risk (above <code>18%</code> = concentrated)</span>
                 </div>
                 <div className="table-wrap">
                   <table>
@@ -728,30 +864,64 @@ export default function App() {
                         <th className="num">Qty</th>
                         <th className="num">Avg Price</th>
                         <th className="num">LTP</th>
-                        <th className="num">Market Value</th>
-                        <th className="num">Weight</th>
-                        <th className="num">Unreal. P&L</th>
-                        <th className="num">Beta</th>
-                        <th className="num">Comp. VaR</th>
+                        <th className="num">Value</th>
+                        <th className="num" title="Percentage of your total portfolio capital invested in this holding">Weight</th>
+                        <th className="num">Unreal. P&amp;L</th>
+                        <th className="num" title="Sensitivity vs Nifty 50 (1.0 = moves with Nifty, negative = opposite/hedge)">Beta</th>
+                        <th style={{ minWidth: 135 }} title="Component VaR: Share of your total portfolio risk coming from this position">Risk Share</th>
+                        <th>Risk Level</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {data.positions.map((p) => (
-                        <tr key={p.symbol}>
-                          <td><strong className="mono">{p.symbol}</strong></td>
-                          <td className="secondary">{p.sector}</td>
-                          <td className="num">{p.quantity}</td>
-                          <td className="num">₹{p.avg_price.toFixed(2)}</td>
-                          <td className="num">₹{p.ltp.toFixed(2)}</td>
-                          <td className="num">{fmtINR(p.market_value)}</td>
-                          <td className="num">{p.weight_pct.toFixed(1)}%</td>
-                          <td className={`num ${p.unrealized_pnl >= 0 ? 'gain' : 'loss'}`}>
-                            {fmtSignedINR(p.unrealized_pnl)} ({fmtPct(p.unrealized_pnl_pct, 1)})
-                          </td>
-                          <td className="num">{p.beta.toFixed(2)}</td>
-                          <td className="num warn">{p.component_var_pct.toFixed(1)}%</td>
-                        </tr>
-                      ))}
+                      {data.positions.map((p) => {
+                        const isHedge = p.sector === 'Fixed Income' || p.sector === 'Commodities' || p.beta < 0.25;
+                        const riskLevel = isHedge
+                          ? { label: 'HEDGE', cls: 'pass' }
+                          : p.component_var_pct >= 18
+                          ? { label: 'HIGH RISK', cls: 'breach' }
+                          : p.component_var_pct >= 10
+                          ? { label: 'NORMAL', cls: 'warn' }
+                          : { label: 'LOW RISK', cls: 'buy' };
+                        const barColor = isHedge
+                          ? '#22c55e'
+                          : p.component_var_pct >= 18
+                          ? '#ef4444'
+                          : p.component_var_pct >= 10
+                          ? '#f59e0b'
+                          : '#38bdf8';
+                        return (
+                          <tr key={p.symbol}>
+                            <td><strong className="mono">{p.symbol}</strong></td>
+                            <td className="secondary">{p.sector}</td>
+                            <td className="num">{p.quantity}</td>
+                            <td className="num">₹{p.avg_price.toFixed(2)}</td>
+                            <td className="num">₹{p.ltp.toFixed(2)}</td>
+                            <td className="num">{fmtINR(p.market_value)}</td>
+                            <td className="num">{p.weight_pct.toFixed(1)}%</td>
+                            <td className={`num ${p.unrealized_pnl >= 0 ? 'gain' : 'loss'}`}>
+                              {fmtSignedINR(p.unrealized_pnl)} ({fmtPct(p.unrealized_pnl_pct, 1)})
+                            </td>
+                            <td className="num">{p.beta.toFixed(2)}</td>
+                            <td>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                                <div style={{ flex: 1, height: 6, background: '#1e293b', borderRadius: 4, overflow: 'hidden' }}>
+                                  <div
+                                    style={{
+                                      width: `${Math.min(100, Math.max(2, p.component_var_pct * 3.5))}%`,
+                                      height: '100%',
+                                      background: barColor,
+                                    }}
+                                  />
+                                </div>
+                                <span className="mono" style={{ fontSize: 11, minWidth: 38, textAlign: 'right' }}>
+                                  {p.component_var_pct.toFixed(1)}%
+                                </span>
+                              </div>
+                            </td>
+                            <td><span className={`badge ${riskLevel.cls}`}>{riskLevel.label}</span></td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -846,18 +1016,31 @@ export default function App() {
               </div>
 
               <div className="panel">
-                <div className="panel-header">
+                <div className="panel-header" style={{ flexWrap: 'wrap', gap: 10 }}>
                   <div>
-                    <div className="panel-title">India Historical & Macro Stress Scenarios</div>
-                    <div className="panel-sub">Instant shock propagation across your live holdings & hedges</div>
+                    <div className="panel-title">Global Event, Geopolitical & Macro Stress Lab (12 Scenarios)</div>
+                    <div className="panel-sub">Click any scenario row to inspect affected sectors, historical analog, hedge offsets, and action playbook</div>
+                  </div>
+                  <div className="controls-row" style={{ flexWrap: 'wrap', gap: 5 }}>
+                    {['All', 'Trade / Tariffs', 'Geopolitics', 'Political', 'Macro', 'Credit', 'Historical', 'Volatility'].map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        className={`btn btn-sm ${stressCategory === cat ? 'btn-primary' : ''}`}
+                        onClick={() => setStressCategory(cat)}
+                      >
+                        {cat}
+                      </button>
+                    ))}
                   </div>
                 </div>
                 <div className="table-wrap">
                   <table>
                     <thead>
                       <tr>
-                        <th>Scenario</th>
+                        <th>Scenario &amp; Event Detail</th>
                         <th>Category</th>
+                        <th>Odds / Horizon</th>
                         <th className="num">Nifty Shock</th>
                         <th className="num">VIX</th>
                         <th className="num">Portfolio Impact</th>
@@ -868,26 +1051,89 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {data.stress_tests.map((sc) => (
-                        <tr key={sc.id}>
-                          <td>
-                            <div style={{ fontWeight: 600 }}>{sc.name}</div>
-                            <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{sc.description}</div>
-                          </td>
-                          <td className="secondary">{sc.category}</td>
-                          <td className="num loss">{fmtPct(sc.nifty_shock_pct, 1)}</td>
-                          <td className="num warn">+{sc.vix_shock_pts}</td>
-                          <td className={`num ${sc.portfolio_impact_inr >= 0 ? 'gain' : 'loss'}`}>{fmtSignedINR(sc.portfolio_impact_inr)}</td>
-                          <td className={`num ${sc.portfolio_impact_pct >= 0 ? 'gain' : 'loss'}`}>{fmtPct(sc.portfolio_impact_pct)}</td>
-                          <td><span className="mono">{sc.worst_position}</span> <span className="loss mono" style={{ fontSize: 10.5 }}>({fmtINR(sc.worst_position_impact_inr, true)})</span></td>
-                          <td><span className="mono">{sc.best_hedge}</span> <span className="gain mono" style={{ fontSize: 10.5 }}>({fmtSignedINR(sc.best_hedge_impact_inr)})</span></td>
-                          <td>
-                            <span className={`badge ${sc.survival_status === 'PASS' ? 'pass' : sc.survival_status === 'WARNING' ? 'warn' : 'breach'}`}>
-                              {sc.survival_status}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
+                      {data.stress_tests
+                        .filter((sc) => stressCategory === 'All' || sc.category === stressCategory)
+                        .map((sc) => {
+                          const isOpen = expandedStressId === sc.id;
+                          return (
+                            <React.Fragment key={sc.id}>
+                              <tr
+                                onClick={() => setExpandedStressId(isOpen ? null : sc.id)}
+                                style={{ cursor: 'pointer', background: isOpen ? 'rgba(56, 189, 248, 0.06)' : undefined }}
+                              >
+                                <td>
+                                  <div style={{ fontWeight: 600 }}>
+                                    {isOpen ? '▾ ' : '▸ '}{sc.name}
+                                  </div>
+                                  <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{sc.description}</div>
+                                </td>
+                                <td><span className="badge neutral">{sc.category}</span></td>
+                                <td style={{ fontSize: 10.5 }}>
+                                  <div style={{ color: sc.probability_tier === 'Elevated' ? '#fbbf24' : 'var(--text-secondary)', fontWeight: 600 }}>
+                                    {sc.probability_tier || 'Medium'}
+                                  </div>
+                                  <div className="muted">{sc.duration_est || '2–6 Weeks'}</div>
+                                </td>
+                                <td className="num loss">{fmtPct(sc.nifty_shock_pct, 1)}</td>
+                                <td className="num warn">+{sc.vix_shock_pts}</td>
+                                <td className={`num ${sc.portfolio_impact_inr >= 0 ? 'gain' : 'loss'}`}>{fmtSignedINR(sc.portfolio_impact_inr)}</td>
+                                <td className={`num ${sc.portfolio_impact_pct >= 0 ? 'gain' : 'loss'}`}>{fmtPct(sc.portfolio_impact_pct)}</td>
+                                <td><span className="mono">{sc.worst_position}</span> <span className="loss mono" style={{ fontSize: 10.5 }}>({fmtINR(sc.worst_position_impact_inr, true)})</span></td>
+                                <td><span className="mono">{sc.best_hedge}</span> <span className="gain mono" style={{ fontSize: 10.5 }}>({fmtSignedINR(sc.best_hedge_impact_inr)})</span></td>
+                                <td>
+                                  <span className={`badge ${sc.survival_status === 'PASS' ? 'pass' : sc.survival_status === 'WARNING' ? 'warn' : 'breach'}`}>
+                                    {sc.survival_status}
+                                  </span>
+                                </td>
+                              </tr>
+                              {isOpen && (
+                                <tr style={{ background: 'rgba(15, 23, 42, 0.72)' }}>
+                                  <td colSpan={10} style={{ padding: '12px 16px' }}>
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.6fr', gap: 14, fontSize: 11.5 }}>
+                                      <div>
+                                        <div style={{ fontSize: 10, textTransform: 'uppercase', color: '#f87171', fontWeight: 700, marginBottom: 4 }}>
+                                          Most Impacted Sectors
+                                        </div>
+                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                                          {(sc.affected_sectors || []).map((s) => (
+                                            <span key={s} className="badge breach">{s}</span>
+                                          ))}
+                                        </div>
+                                        <div style={{ fontSize: 10, textTransform: 'uppercase', color: '#4ade80', fontWeight: 700, margin: '8px 0 4px' }}>
+                                          Defensive / Hedge Sectors
+                                        </div>
+                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                                          {(sc.beneficiary_sectors || []).map((s) => (
+                                            <span key={s} className="badge pass">{s}</span>
+                                          ))}
+                                        </div>
+                                      </div>
+                                      <div>
+                                        <div style={{ fontSize: 10, textTransform: 'uppercase', color: 'var(--text-muted)', fontWeight: 700, marginBottom: 4 }}>
+                                          Historical Analog &amp; Rate Shock
+                                        </div>
+                                        <div style={{ color: 'var(--text-primary)', marginBottom: 6 }}>
+                                          {sc.historical_analog || 'Comparable global risk-off event'}
+                                        </div>
+                                        <div className="mono muted" style={{ fontSize: 11 }}>
+                                          Rate Move: {sc.rate_shock_bps >= 0 ? `+${sc.rate_shock_bps}` : sc.rate_shock_bps} bps · Duration: {sc.duration_est || '2–6 Weeks'}
+                                        </div>
+                                      </div>
+                                      <div>
+                                        <div style={{ fontSize: 10, textTransform: 'uppercase', color: '#38bdf8', fontWeight: 700, marginBottom: 4 }}>
+                                          Recommended Portfolio Playbook
+                                        </div>
+                                        <div style={{ color: '#e2e8f0', lineHeight: 1.5 }}>
+                                          {sc.playbook || 'Tighten stop-losses, keep sector caps below 35%, and hold GOLDBEES / cash buffer.'}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
                     </tbody>
                   </table>
                 </div>
@@ -978,6 +1224,94 @@ export default function App() {
                   </label>
                 </div>
               </div>
+
+              {/* Top Trigger Suggestions — Plain-English Shortlist */}
+              {(() => {
+                const topSuggestions = data.signals
+                  .filter((s) => s.conviction_tier === 'A+_TRIGGER' && (only10kSignals ? s.affordable_10k !== false : true))
+                  .sort((a, b) => (b.expected_value_inr ?? 0) - (a.expected_value_inr ?? 0))
+                  .slice(0, 3);
+                const highVix = regime.india_vix >= 20;
+                return (
+                  <div className="panel" style={{ marginBottom: 14, borderColor: topSuggestions.length > 0 && !highVix ? 'rgba(34, 197, 94, 0.35)' : 'rgba(245, 158, 11, 0.35)' }}>
+                    <div className="panel-header" style={{ marginBottom: 10 }}>
+                      <div>
+                        <div className="panel-title">Top Trigger Suggestions (Actionable Shortlist)</div>
+                        <div className="panel-sub">
+                          {highVix
+                            ? `India VIX is elevated (${regime.india_vix.toFixed(1)}) — reduce size to 0.5x or stay defensive.`
+                            : topSuggestions.length > 0
+                            ? `Best ${topSuggestions.length} A+ setups right now ranked by net EV after Indian fees · Always verify chart before confirming.`
+                            : 'No high-conviction A+ trigger right now — staying in cash is a valid position.'}
+                        </div>
+                      </div>
+                      <span className={`badge ${topSuggestions.length > 0 && !highVix ? 'buy' : 'warn'}`}>
+                        {topSuggestions.length > 0 ? `${topSuggestions.length} A+ READY` : 'WAIT / CASH'}
+                      </span>
+                    </div>
+                    {topSuggestions.length > 0 && (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
+                        {topSuggestions.map((sig, idx) => {
+                          const qty = sig.suggested_qty > 0 ? sig.suggested_qty : 1;
+                          const estCapital = qty * sig.ltp;
+                          return (
+                            <div
+                              key={sig.signal_id}
+                              style={{
+                                background: 'rgba(15, 23, 42, 0.65)',
+                                border: '1px solid var(--border-subtle)',
+                                borderRadius: 8,
+                                padding: 12,
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 6,
+                              }}
+                            >
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <div>
+                                  <span className="badge buy" style={{ marginRight: 6 }}>#{idx + 1} {sig.action}</span>
+                                  <strong className="mono">{sig.symbol}</strong>
+                                </div>
+                                <span className="mono gain" style={{ fontSize: 12, fontWeight: 700 }}>
+                                  {sig.gates_passed ?? 0}/{sig.gates_total ?? 7} · {Math.round(sig.win_prob_pct ?? 50)}% Win
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 11.2, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                                <strong>Why triggered:</strong> {sig.gates_passed ?? 0}/{sig.gates_total ?? 7} gates passed · Supertrend{' '}
+                                <span className={sig.supertrend_dir === 'BULL' ? 'gain' : 'loss'}>{sig.supertrend_dir ?? 'BULL'}</span> · ADX{' '}
+                                {(sig.adx_14 ?? 20).toFixed(1)} · R:R {sig.risk_reward.toFixed(1)}x
+                              </div>
+                              <div className="mono" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6, fontSize: 11, background: 'rgba(2, 6, 23, 0.5)', padding: '6px 8px', borderRadius: 5 }}>
+                                <div><span className="muted">Entry</span><div>₹{sig.ltp.toFixed(2)}</div></div>
+                                <div><span className="muted">SL</span><div className="loss">₹{sig.stop_loss.toFixed(2)}</div></div>
+                                <div><span className="muted">Target</span><div className="gain">₹{sig.target.toFixed(2)}</div></div>
+                              </div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }} className="mono">
+                                <span className="secondary">Qty: {qty} (~{fmtINR(estCapital, true)})</span>
+                                <span className="gain">Net EV: {fmtSignedINR(sig.expected_value_inr ?? 0)}</span>
+                              </div>
+                              <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+                                <button className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={() => handleStageSignal(sig)}>
+                                  Stage Trade
+                                </button>
+                                <button
+                                  className="btn btn-sm"
+                                  onClick={() => {
+                                    setChartSymbol(sig.symbol);
+                                    setActiveTab('charts');
+                                  }}
+                                >
+                                  Inspect Chart
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="panel">
                 <div className="table-wrap">
@@ -1145,22 +1479,47 @@ export default function App() {
           {/* F&O OPTIONS & GREEKS */}
           {activeTab === 'options' && (
             <>
-              <div className="page-header">
+              <div className="page-header" style={{ flexWrap: 'wrap', gap: 10 }}>
                 <div>
                   <h1 className="page-title">F&O Options Chain & Greeks</h1>
-                  <p className="page-sub">Black-Scholes-Merton Greeks, implied volatility skew & multi-leg payoff simulator</p>
+                  <p className="page-sub">Search any NSE stock or index · Black-Scholes-Merton Greeks, IV skew &amp; payoff simulator</p>
                 </div>
-                <div className="controls-row">
-                  <div className="field">
-                    <label>Underlying</label>
-                    <select value={optSymbol} onChange={(e) => setOptSymbol(e.target.value as 'NIFTY50' | 'BANKNIFTY')}>
-                      <option value="NIFTY50">NIFTY 50 (Lot 75)</option>
-                      <option value="BANKNIFTY">BANKNIFTY (Lot 30)</option>
-                    </select>
-                  </div>
+                <div className="controls-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <form
+                    className="controls-row"
+                    style={{ gap: 6 }}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = optSearch.trim().toUpperCase();
+                      if (clean) {
+                        setOptSymbol(clean);
+                        showToast(`Loading option chain for ${clean}...`);
+                      }
+                    }}
+                  >
+                    <div className="field">
+                      <label>Search Stock / Scrip</label>
+                      <input
+                        type="text"
+                        list="fo-scrip-list"
+                        value={optSearch}
+                        onChange={(e) => setOptSearch(e.target.value.toUpperCase())}
+                        placeholder="e.g. RELIANCE, TCS, NIFTY50"
+                        style={{ width: 175 }}
+                      />
+                      <datalist id="fo-scrip-list">
+                        {Object.keys(data.quotes).sort().map((sym) => (
+                          <option key={sym} value={sym} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <button type="submit" className="btn btn-primary btn-sm" style={{ alignSelf: 'flex-end' }}>
+                      Load
+                    </button>
+                  </form>
                   <div className="field">
                     <label>DTE (Days)</label>
-                    <input type="number" min={1} max={60} value={optDte} onChange={(e) => setOptDte(Number(e.target.value) || 7)} style={{ width: 76 }} />
+                    <input type="number" min={1} max={60} value={optDte} onChange={(e) => setOptDte(Number(e.target.value) || 7)} style={{ width: 72 }} />
                   </div>
                   <div className="field">
                     <label>Payoff Strategy</label>
@@ -1170,10 +1529,27 @@ export default function App() {
                       <option value="bull_call_spread">Bull Call Spread</option>
                     </select>
                   </div>
-                  <button className="btn btn-primary btn-sm" onClick={() => loadOptionChainAndPayoff()}>
+                  <button className="btn btn-sm" style={{ alignSelf: 'flex-end' }} onClick={() => loadOptionChainAndPayoff()}>
                     <RefreshCw size={12} /> Recalculate
                   </button>
                 </div>
+              </div>
+
+              <div className="controls-row" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 6 }}>
+                <span className="muted" style={{ fontSize: 11, marginRight: 4 }}>Quick Scrips:</span>
+                {['NIFTY50', 'BANKNIFTY', 'RELIANCE', 'HDFCBANK', 'ICICIBANK', 'TCS', 'INFY', 'SBIN', 'TATASTEEL'].map((sym) => (
+                  <button
+                    key={sym}
+                    type="button"
+                    className={`btn btn-sm ${optSymbol === sym ? 'btn-primary' : ''}`}
+                    onClick={() => {
+                      setOptSymbol(sym);
+                      setOptSearch(sym);
+                    }}
+                  >
+                    {sym}
+                  </button>
+                ))}
               </div>
 
               {payoff && (
