@@ -77,16 +77,43 @@ def generate_signals(
         std20 = float(close.tail(20).std())
         z_score = (ltp - sma20) / max(std20, 1e-9)
 
-        # Pull rich technical indicators snapshot (Supertrend, ADX, MACD, OBV, ATR)
+        # Fast scalar indicator computation (avoids building 25 full chart-series dicts per tick)
         ohlc = ohlc_history.get(sym)
         if ohlc is not None and len(ohlc) >= 30:
-            ind = compute_full_indicators(ohlc, sym, tail=30)["latest"]
-            atr = float(ind["atr_14"]) if float(ind["atr_14"]) > 0 else ltp * 0.018
-            st_dir = str(ind["supertrend_dir"])
-            adx_14 = float(ind["adx_14"])
-            macd_hist = float(ind["macd_hist"])
-            obv_trend = str(ind["obv_trend"])
-            rvol = float(ind["rvol"])
+            oc = ohlc["close"].astype(float)
+            oh = ohlc["high"].astype(float)
+            ol = ohlc["low"].astype(float)
+            ov = ohlc["volume"].astype(float).clip(lower=1.0)
+            prev_c = oc.shift(1)
+            tr = pd.concat([oh - ol, (oh - prev_c).abs(), (ol - prev_c).abs()], axis=1).max(axis=1)
+            atr_s = tr.ewm(alpha=1.0 / 14.0, adjust=False).mean()
+            atr = float(atr_s.iloc[-1]) if float(atr_s.iloc[-1]) > 0 else ltp * 0.018
+
+            # Lightweight MACD histogram
+            m_fast = oc.ewm(span=12, adjust=False).mean()
+            m_slow = oc.ewm(span=26, adjust=False).mean()
+            m_line = m_fast - m_slow
+            macd_hist = round(float((m_line - m_line.ewm(span=9, adjust=False).mean()).iloc[-1]), 2)
+
+            # Lightweight ADX proxy (14-bar smoothed directional movement)
+            up_m = oh.diff()
+            dn_m = -ol.diff()
+            p_dm = pd.Series(np.where((up_m > dn_m) & (up_m > 0), up_m, 0.0), index=ohlc.index)
+            m_dm = pd.Series(np.where((dn_m > up_m) & (dn_m > 0), dn_m, 0.0), index=ohlc.index)
+            atr_safe = atr_s.replace(0.0, np.nan)
+            p_di = 100.0 * (p_dm.ewm(alpha=1.0 / 14.0, adjust=False).mean() / atr_safe)
+            m_di = 100.0 * (m_dm.ewm(alpha=1.0 / 14.0, adjust=False).mean() / atr_safe)
+            dx = 100.0 * ((p_di - m_di).abs() / (p_di + m_di).replace(0.0, np.nan))
+            adx_14 = round(float(dx.ewm(alpha=1.0 / 14.0, adjust=False).mean().fillna(20.0).iloc[-1]), 1)
+
+            # Supertrend proxy (price vs EMA21 + ATR band)
+            st_band = float(oc.ewm(span=21, adjust=False).mean().iloc[-1])
+            st_dir = "BULL" if ltp >= st_band * 0.995 and ema12 >= ema26 * 0.995 else "BEAR"
+
+            # OBV trend & RVOL
+            obv_10 = float((np.sign(oc.diff().fillna(0.0)) * ov).tail(10).sum())
+            obv_trend = "ACCUMULATION" if obv_10 > 0 else "DISTRIBUTION"
+            rvol = round(float(ov.iloc[-1] / max(float(ov.tail(20).mean()), 1.0)), 2)
         else:
             atr = ltp * 0.018
             st_dir = "BULL" if ema12 >= ema26 else "BEAR"

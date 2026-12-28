@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -101,6 +101,9 @@ export default function App() {
   // Settings, Chart & Scanner state
   const [cfgDraft, setCfgDraft] = useState<RiskConfig | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
   const [scannerRows, setScannerRows] = useState<IntradayScannerRow[]>([]);
   const [onlyAPlus, setOnlyAPlus] = useState(true);
   const [only10kSignals, setOnly10kSignals] = useState(false);
@@ -119,20 +122,37 @@ export default function App() {
     window.setTimeout(() => setToast(null), 3600);
   }, []);
 
-  const fetchDashboard = useCallback(async () => {
-    const res = await fetch('/api/dashboard');
-    if (res.status === 401) {
-      setPinLocked(true);
-      setLoading(false);
-      return;
-    }
-    if (!res.ok) return;
-    const json: DashboardPayload = await res.json();
-    setPinLocked(false);
-    setData(json);
-    setCfgDraft((prev) => prev ?? json.config);
-    setLoading(false);
-  }, []);
+  const fetchDashboard = useCallback(
+    async (manual = false) => {
+      if (!manual && inFlightRef.current) return;
+      inFlightRef.current = true;
+      if (manual) setRefreshing(true);
+      try {
+        const res = await fetch('/api/dashboard');
+        if (res.status === 401) {
+          setPinLocked(true);
+          setLoading(false);
+          return;
+        }
+        if (!res.ok) {
+          if (manual) showToast(`Refresh failed (HTTP ${res.status})`);
+          return;
+        }
+        const json: DashboardPayload = await res.json();
+        setPinLocked(false);
+        setData(json);
+        setCfgDraft((prev) => prev ?? json.config);
+        setLoading(false);
+        if (manual) showToast(`Snapshot refreshed (${json.timestamp_ist})`);
+      } catch {
+        if (manual) showToast('Refresh failed — backend unreachable');
+      } finally {
+        inFlightRef.current = false;
+        if (manual) setRefreshing(false);
+      }
+    },
+    [showToast]
+  );
 
   const handleSyncLiveNSE = useCallback(async () => {
     setSyncing(true);
@@ -181,7 +201,7 @@ export default function App() {
     }
 
     const fallbackTimer = window.setInterval(() => {
-      if (!socket || socket.readyState !== WebSocket.OPEN) {
+      if ((!socket || socket.readyState !== WebSocket.OPEN) && !inFlightRef.current) {
         fetchDashboard().catch(() => undefined);
       }
     }, 5000);
@@ -278,50 +298,78 @@ export default function App() {
 
   const handleStageSignal = async (sig: Signal) => {
     const qty = sig.suggested_qty > 0 ? sig.suggested_qty : 1;
-    const r = await fetch('/api/orders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        symbol: sig.symbol,
-        side: 'BUY',
-        quantity: qty,
-        segment: sig.segment,
-        rationale: sig.rationale,
-        source_signal_id: sig.signal_id,
-        stop_loss: sig.stop_loss,
-        target: sig.target,
-        execute_immediately: false,
-      }),
-    });
-    if (r.ok) {
-      const json = await r.json();
-      const status = json.order?.status;
-      showToast(
-        status === 'REJECTED'
-          ? `Risk gate blocked ${sig.symbol}: ${json.order.rejection_reason}`
-          : `Staged ${sig.symbol} (${qty} qty) for 1-click confirmation`
-      );
-      await fetchDashboard();
+    try {
+      const r = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: sig.symbol,
+          side: 'BUY',
+          quantity: qty,
+          segment: sig.segment,
+          rationale: sig.rationale,
+          source_signal_id: sig.signal_id,
+          stop_loss: sig.stop_loss,
+          target: sig.target,
+          execute_immediately: false,
+        }),
+      });
+      if (r.ok) {
+        const json = await r.json();
+        const status = json.order?.status;
+        if (json.dashboard) setData(json.dashboard);
+        else await fetchDashboard(true);
+        showToast(
+          status === 'REJECTED'
+            ? `Risk gate blocked ${sig.symbol}: ${json.order.rejection_reason}`
+            : `Staged ${sig.symbol} (${qty} qty) for 1-click confirmation`
+        );
+      } else {
+        const err = await r.json().catch(() => ({}));
+        showToast(err.detail || `Could not stage ${sig.symbol}`);
+      }
+    } catch {
+      showToast(`Network error while staging ${sig.symbol}`);
     }
   };
 
   const handleApproveOrder = async (orderId: string) => {
-    const r = await fetch(`/api/orders/${orderId}/approve`, { method: 'POST' });
-    if (r.ok) {
-      const json = await r.json();
-      showToast(`Order ${orderId} → ${json.order.status}`);
-      await fetchDashboard();
-    } else {
-      const err = await r.json();
-      showToast(err.detail || 'Could not approve order');
+    setBusyOrderId(orderId);
+    try {
+      const r = await fetch(`/api/orders/${orderId}/approve`, { method: 'POST' });
+      if (r.ok) {
+        const json = await r.json();
+        if (json.dashboard) setData(json.dashboard);
+        else await fetchDashboard(true);
+        showToast(`Order ${orderId} → ${json.order.status}`);
+      } else {
+        const err = await r.json().catch(() => ({}));
+        showToast(err.detail || 'Could not approve order');
+      }
+    } catch {
+      showToast(`Network error approving order ${orderId}`);
+    } finally {
+      setBusyOrderId(null);
     }
   };
 
   const handleCancelOrder = async (orderId: string) => {
-    const r = await fetch(`/api/orders/${orderId}/cancel`, { method: 'POST' });
-    if (r.ok) {
-      showToast(`Order ${orderId} cancelled`);
-      await fetchDashboard();
+    setBusyOrderId(orderId);
+    try {
+      const r = await fetch(`/api/orders/${orderId}/cancel`, { method: 'POST' });
+      if (r.ok) {
+        const json = await r.json();
+        if (json.dashboard) setData(json.dashboard);
+        else await fetchDashboard(true);
+        showToast(`Order ${orderId} rejected & cancelled`);
+      } else {
+        const err = await r.json().catch(() => ({}));
+        showToast(err.detail || 'Could not reject order');
+      }
+    } catch {
+      showToast(`Network error rejecting order ${orderId}`);
+    } finally {
+      setBusyOrderId(null);
     }
   };
 
@@ -538,8 +586,8 @@ export default function App() {
                   <h1 className="page-title">Portfolio Command Center</h1>
                   <p className="page-sub">{regime.description} · Bias: {regime.strategy_bias}</p>
                 </div>
-                <button className="btn btn-sm" onClick={() => fetchDashboard()}>
-                  <RefreshCw size={13} /> Refresh Snapshot
+                <button className="btn btn-sm" onClick={() => fetchDashboard(true)} disabled={refreshing}>
+                  <RefreshCw size={13} /> {refreshing ? 'Refreshing...' : 'Refresh Snapshot'}
                 </button>
               </div>
 
@@ -639,11 +687,19 @@ export default function App() {
                             ))}
                           </div>
                           <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
-                            <button className="btn btn-gain btn-sm" onClick={() => handleApproveOrder(ord.order_id)}>
-                              <CheckCircle2 size={12} /> Confirm & Execute
+                            <button
+                              className="btn btn-gain btn-sm"
+                              disabled={busyOrderId === ord.order_id}
+                              onClick={() => handleApproveOrder(ord.order_id)}
+                            >
+                              <CheckCircle2 size={12} /> {busyOrderId === ord.order_id ? 'Executing...' : 'Confirm & Execute'}
                             </button>
-                            <button className="btn btn-loss btn-sm" onClick={() => handleCancelOrder(ord.order_id)}>
-                              <XCircle size={12} /> Reject
+                            <button
+                              className="btn btn-loss btn-sm"
+                              disabled={busyOrderId === ord.order_id}
+                              onClick={() => handleCancelOrder(ord.order_id)}
+                            >
+                              <XCircle size={12} /> {busyOrderId === ord.order_id ? 'Rejecting...' : 'Reject'}
                             </button>
                           </div>
                         </div>
@@ -1460,8 +1516,20 @@ export default function App() {
                           <td>
                             {o.status === 'PENDING_APPROVAL' ? (
                               <div style={{ display: 'flex', gap: 5 }}>
-                                <button className="btn btn-gain btn-sm" onClick={() => handleApproveOrder(o.order_id)}>Approve</button>
-                                <button className="btn btn-loss btn-sm" onClick={() => handleCancelOrder(o.order_id)}>Cancel</button>
+                                <button
+                                  className="btn btn-gain btn-sm"
+                                  disabled={busyOrderId === o.order_id}
+                                  onClick={() => handleApproveOrder(o.order_id)}
+                                >
+                                  {busyOrderId === o.order_id ? 'Working...' : 'Approve'}
+                                </button>
+                                <button
+                                  className="btn btn-loss btn-sm"
+                                  disabled={busyOrderId === o.order_id}
+                                  onClick={() => handleCancelOrder(o.order_id)}
+                                >
+                                  {busyOrderId === o.order_id ? 'Working...' : 'Cancel'}
+                                </button>
                               </div>
                             ) : (
                               <span className="muted" style={{ fontSize: 11 }}>{o.rejection_reason || 'Logged'}</span>

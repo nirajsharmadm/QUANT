@@ -22,6 +22,8 @@ pyinstaller --noconfirm --clean --onefile --name QUANT ^
   --hidden-import uvicorn.loops.auto ^
   --hidden-import uvicorn.protocols.http.auto ^
   --hidden-import uvicorn.protocols.websockets.auto ^
+  --hidden-import uvicorn.protocols.websockets.websockets_impl ^
+  --hidden-import websockets ^
   --hidden-import uvicorn.lifespan.on ^
   desktop_app.py
 

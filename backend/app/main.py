@@ -67,10 +67,18 @@ class TerminalState:
         self.auto_scan_interval_sec = max(60, int(os.getenv("AUTO_SCAN_INTERVAL_SEC", "180")))
         self.auto_scan_runs = 0
         self.last_auto_scan_ist: Optional[str] = None
+        self._dash_cache: Optional[Dict[str, Any]] = None
+        self._dash_cache_ts: float = 0.0
+        self._dash_lock = threading.Lock()
         if not had_portfolio:
             self._seed_pending_proposals()
         if self.db.get_stats()["counts"]["signal_journal"] == 0:
             self.snapshot_signals_to_journal(limit=5)
+
+    def invalidate_dashboard_cache(self) -> None:
+        with self._dash_lock:
+            self._dash_cache = None
+            self._dash_cache_ts = 0.0
 
     def _seed_pending_proposals(self) -> None:
         returns_df = self.data.get_returns()
@@ -166,7 +174,12 @@ class TerminalState:
         self.last_auto_scan_ist = now_ist
         return logged
 
-    def build_dashboard(self) -> Dict[str, Any]:
+    def build_dashboard(self, force: bool = False) -> Dict[str, Any]:
+        now_mono = time.monotonic()
+        if not force:
+            with self._dash_lock:
+                if self._dash_cache is not None and (now_mono - self._dash_cache_ts) < 3.0:
+                    return self._dash_cache
         returns_df = self.data.get_returns()
         regime = detect_market_regime(returns_df, self.data.prices_df, self.data.india_vix)
         raw_positions = self.broker.get_positions(self.data.quotes)
@@ -229,7 +242,7 @@ class TerminalState:
         ]
         pending_orders = [o for o in self.broker.orders if o.status == OrderStatus.PENDING_APPROVAL]
         exit_triggers = evaluate_exit_triggers(positions, self.data.ohlc_history)
-        return {
+        payload = {
             "timestamp_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST"),
             "data_source": self.data.source_label,
             "mode": self.config.mode,
@@ -267,6 +280,10 @@ class TerminalState:
             "privacy": get_privacy_status(),
             "global_preview": GLOBAL_PREVIEW_UNIVERSE,
         }
+        with self._dash_lock:
+            self._dash_cache = payload
+            self._dash_cache_ts = time.monotonic()
+        return payload
 
 
 state = TerminalState(async_init=True)
@@ -463,7 +480,8 @@ def get_data_status() -> Dict[str, Any]:
 def refresh_market_data(period: str = "1y") -> Dict[str, Any]:
     status = state.data.refresh_live_data(period=period)
     state.snapshot_signals_to_journal(limit=5)
-    return {"status": status, "dashboard": state.build_dashboard()}
+    state.invalidate_dashboard_cache()
+    return {"status": status, "dashboard": state.build_dashboard(force=True)}
 
 
 @app.get("/api/scanner/status")
@@ -479,7 +497,8 @@ def get_auto_scanner_status() -> Dict[str, Any]:
 @app.post("/api/scanner/run-now")
 def trigger_auto_scan_now() -> Dict[str, Any]:
     logged = state.run_auto_scan_once()
-    return {"logged": logged, "dashboard": state.build_dashboard()}
+    state.invalidate_dashboard_cache()
+    return {"logged": logged, "dashboard": state.build_dashboard(force=True)}
 
 
 @app.get("/api/storage/stats")
@@ -500,14 +519,16 @@ def get_journal_performance() -> Dict[str, Any]:
 @app.post("/api/signals/journal/snapshot")
 def snapshot_signal_journal(limit: int = 8) -> Dict[str, Any]:
     count = state.snapshot_signals_to_journal(limit=max(1, min(limit, 20)))
-    return {"logged": count, "dashboard": state.build_dashboard()}
+    state.invalidate_dashboard_cache()
+    return {"logged": count, "dashboard": state.build_dashboard(force=True)}
 
 
 @app.post("/api/account/reset")
 def reset_paper_account() -> Dict[str, Any]:
     state.broker.reset_account(state.data.quotes)
     state._seed_pending_proposals()
-    return {"status": "reset", "dashboard": state.build_dashboard()}
+    state.invalidate_dashboard_cache()
+    return {"status": "reset", "dashboard": state.build_dashboard(force=True)}
 
 
 # --- Alerts ---
@@ -547,7 +568,8 @@ def evaluate_alerts(force: bool = True) -> Dict[str, Any]:
     fired = state.alert_dispatcher.evaluate_triggers(risk, signals, exit_triggers=exit_triggers, force=force)
     for rec in fired:
         state.db.log_alert(rec)
-    return {"fired_count": len(fired), "fired": fired, "dashboard": state.build_dashboard()}
+    state.invalidate_dashboard_cache()
+    return {"fired_count": len(fired), "fired": fired, "dashboard": state.build_dashboard(force=True)}
 
 
 @app.post("/api/alerts/test")
@@ -568,7 +590,8 @@ def send_test_alert() -> Dict[str, Any]:
         "wa_link": delivery.get("wa_link"),
     }
     state.db.log_alert(record)
-    return {"delivery": delivery, "record": record, "dashboard": state.build_dashboard()}
+    state.invalidate_dashboard_cache()
+    return {"delivery": delivery, "record": record, "dashboard": state.build_dashboard(force=True)}
 
 
 @app.get("/api/alerts/wa-link")
@@ -846,7 +869,8 @@ def stage_order(req: StageOrderRequest) -> Dict[str, Any]:
         force_execute=req.execute_immediately,
         circuit_breaker_active=risk.circuit_breaker_triggered,
     )
-    return {"order": order.model_dump()}
+    state.invalidate_dashboard_cache()
+    return {"order": order.model_dump(), "dashboard": state.build_dashboard(force=True)}
 
 
 @app.post("/api/orders/{order_id}/approve")
@@ -866,7 +890,8 @@ def approve_order(order_id: str) -> Dict[str, Any]:
         order = state.broker.approve_order(order_id, state.data.quotes, circuit_breaker_active=risk.circuit_breaker_triggered)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"order": order.model_dump()}
+    state.invalidate_dashboard_cache()
+    return {"order": order.model_dump(), "dashboard": state.build_dashboard(force=True)}
 
 
 @app.post("/api/orders/{order_id}/cancel")
@@ -875,7 +900,8 @@ def cancel_order(order_id: str) -> Dict[str, Any]:
         order = state.broker.cancel_order(order_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"order": order.model_dump()}
+    state.invalidate_dashboard_cache()
+    return {"order": order.model_dump(), "dashboard": state.build_dashboard(force=True)}
 
 
 # --- Options & IV Rank ---
@@ -972,14 +998,23 @@ def execute_7gate_backtest(req: SevenGateBacktestRequest) -> Dict[str, Any]:
 def update_settings(new_config: RiskConfig) -> Dict[str, Any]:
     state.config = new_config
     state.broker.update_capital(new_config)
-    return {"config": state.config.model_dump(), "dashboard": state.build_dashboard()}
+    state.invalidate_dashboard_cache()
+    return {"config": state.config.model_dump(), "dashboard": state.build_dashboard(force=True)}
 
 
 @app.post("/api/tick")
 def trigger_tick() -> Dict[str, Any]:
     state.data.step_live_tick()
     state.broker.record_equity_point(state.data.quotes)
+    state.invalidate_dashboard_cache()
     return {"timestamp_ist": datetime.now(IST).strftime("%H:%M:%S IST"), "india_vix": state.data.india_vix}
+
+
+def _step_and_build_ws_payload() -> Dict[str, Any]:
+    state.data.step_live_tick()
+    state.broker.record_equity_point(state.data.quotes)
+    state.invalidate_dashboard_cache()
+    return state.build_dashboard(force=True)
 
 
 @app.websocket("/ws/stream")
@@ -992,10 +1027,9 @@ async def websocket_stream(ws: WebSocket) -> None:
     await ws.accept()
     try:
         while True:
-            state.data.step_live_tick()
-            state.broker.record_equity_point(state.data.quotes)
-            await ws.send_json(state.build_dashboard())
-            await asyncio.sleep(2.5)
+            payload = await asyncio.to_thread(_step_and_build_ws_payload)
+            await ws.send_json(payload)
+            await asyncio.sleep(4.0)
     except WebSocketDisconnect:
         return
     except Exception:

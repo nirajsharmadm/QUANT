@@ -6,7 +6,6 @@ from typing import Any, Dict, List
 import pandas as pd
 
 from app.core.models import Position
-from app.engine.indicators import compute_full_indicators
 
 
 def evaluate_exit_triggers(
@@ -88,12 +87,17 @@ def evaluate_exit_triggers(
                     }
                 )
 
-        # 4. Technical Supertrend reversal guard
+        # 4. Fast technical trend reversal guard (avoids recomputing full indicator suite per tick)
         ohlc = ohlc_history.get(p.symbol)
         if ohlc is not None and len(ohlc) >= 30 and p.sector not in ("Fixed Income", "Commodities"):
             try:
-                latest = compute_full_indicators(ohlc, p.symbol, tail=30)["latest"]
-                if latest["supertrend_dir"] == "BEAR" and p.unrealized_pnl_pct < 1.5:
+                close = ohlc["close"].astype(float)
+                ema12 = float(close.ewm(span=12, adjust=False).mean().iloc[-1])
+                ema21 = float(close.ewm(span=21, adjust=False).mean().iloc[-1])
+                ema26 = float(close.ewm(span=26, adjust=False).mean().iloc[-1])
+                last_c = float(close.iloc[-1])
+                is_bear = last_c < ema21 and ema12 < ema26
+                if is_bear and p.unrealized_pnl_pct < 1.5:
                     triggers.append(
                         {
                             "symbol": p.symbol,
@@ -101,9 +105,9 @@ def evaluate_exit_triggers(
                             "urgency": "HIGH",
                             "recommended_action": "REVIEW / TIGHTEN SL",
                             "ltp": p.ltp,
-                            "level": latest["supertrend"],
+                            "level": round(ema21, 2),
                             "pnl_pct": p.unrealized_pnl_pct,
-                            "message": f"Supertrend flipped BEAR (ST ₹{latest['supertrend']:,.2f}) while P&L is {p.unrealized_pnl_pct:+.2f}%. Avoid holding losers.",
+                            "message": f"Trend flipped BEAR (below EMA21 ₹{ema21:,.2f}) while P&L is {p.unrealized_pnl_pct:+.2f}%. Avoid holding losers.",
                             "whatsapp_priority": True,
                         }
                     )
