@@ -831,6 +831,30 @@ def get_dhan_orders() -> Dict[str, Any]:
     return dhan_client.get_orders()
 
 
+@app.get("/api/dhan/trades")
+def get_dhan_trades() -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_client
+    return dhan_client.get_trades()
+
+
+@app.get("/api/dhan/forever-orders")
+def get_dhan_forever_orders() -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_client
+    return dhan_client.get_forever_orders()
+
+
+@app.get("/api/dhan/profile")
+def get_dhan_profile() -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_client
+    return dhan_client.get_profile()
+
+
+@app.get("/api/dhan/summary")
+def get_dhan_summary() -> Dict[str, Any]:
+    from app.adapters.dhan_client import dhan_client
+    return dhan_client.get_account_summary()
+
+
 @app.post("/api/dhan/quotes/ltp")
 def get_dhan_ltp(req: DhanLtpRequest) -> Dict[str, Any]:
     from app.adapters.dhan_client import dhan_client

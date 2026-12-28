@@ -301,6 +301,72 @@ class DhanHQClient:
     def get_orders(self) -> Dict[str, Any]:
         return self._get("/orders")
 
+    def get_trades(self) -> Dict[str, Any]:
+        return self._get("/trades")
+
+    def get_forever_orders(self) -> Dict[str, Any]:
+        return self._get("/forever/all")
+
+    def get_profile(self) -> Dict[str, Any]:
+        return self._get("/profile")
+
+    def get_account_summary(self) -> Dict[str, Any]:
+        """Fetch complete live DhanHQ v2 terminal snapshot (funds, holdings, positions, orders, trades, GTT, profile)."""
+        funds = self.get_fund_limit()
+        if not funds.get("ok"):
+            return {
+                "ok": False,
+                "status": funds.get("status", "ERROR"),
+                "error": funds.get("error", "Could not connect to DhanHQ v2"),
+                "scrip_master": self.scrip_master.status(),
+            }
+        holdings_res = self.get_holdings()
+        positions_res = self.get_positions()
+        orders_res = self.get_orders()
+        trades_res = self.get_trades()
+        forever_res = self.get_forever_orders()
+        profile_res = self.get_profile()
+
+        holdings = holdings_res.get("data") if (holdings_res.get("ok") and isinstance(holdings_res.get("data"), list)) else []
+        positions = positions_res.get("data") if (positions_res.get("ok") and isinstance(positions_res.get("data"), list)) else []
+        orders = orders_res.get("data") if (orders_res.get("ok") and isinstance(orders_res.get("data"), list)) else []
+        trades = trades_res.get("data") if (trades_res.get("ok") and isinstance(trades_res.get("data"), list)) else []
+        forever_orders = forever_res.get("data") if (forever_res.get("ok") and isinstance(forever_res.get("data"), list)) else []
+        profile = profile_res.get("data") if (profile_res.get("ok") and isinstance(profile_res.get("data"), dict)) else {}
+
+        return {
+            "ok": True,
+            "status": "CONNECTED",
+            "funds": {
+                "available_balance": funds.get("available_balance", 0.0),
+                "sod_limit": funds.get("sod_limit", 0.0),
+                "utilized_amount": funds.get("utilized_amount", 0.0),
+                "collateral_amount": funds.get("collateral_amount", 0.0),
+                "receivable_amount": funds.get("receivable_amount", 0.0),
+            },
+            "holdings": holdings,
+            "positions": positions,
+            "orders": orders,
+            "trades": trades,
+            "forever_orders": forever_orders,
+            "profile": {
+                "token_validity": profile.get("tokenValidity"),
+                "active_segment": profile.get("activeSegment"),
+                "ddpi": profile.get("ddpi"),
+                "mtf": profile.get("mtf"),
+                "data_plan": profile.get("dataPlan"),
+                "data_validity": profile.get("dataValidity"),
+            },
+            "counts": {
+                "holdings": len(holdings),
+                "positions": len(positions),
+                "orders": len(orders),
+                "trades": len(trades),
+                "forever_orders": len(forever_orders),
+            },
+            "scrip_master": self.scrip_master.status(),
+        }
+
     def get_ltp(self, symbols: List[str]) -> Dict[str, Any]:
         sec_map: Dict[str, List[int]] = {}
         unresolved: List[str] = []

@@ -10,14 +10,16 @@ call npm install --no-audit --no-fund
 call npm run build
 cd ..
 
-echo [2/3] Installing Python dependencies + PyInstaller...
+echo [2/3] Installing Python dependencies + PyInstaller + pywebview...
 python -m pip install --upgrade pip
-python -m pip install -r backend\requirements.txt pyinstaller
+python -m pip install -r backend\requirements.txt pyinstaller pywebview
 
-echo [3/3] Packaging QUANT.exe...
-pyinstaller --noconfirm --clean --onefile --name QUANT ^
+echo [3/3] Packaging QUANT.exe (no console window, single desktop window)...
+pyinstaller --noconfirm --clean --onefile --noconsole --name QUANT ^
   --paths backend ^
   --add-data "frontend\dist;frontend\dist" ^
+  --collect-all webview ^
+  --hidden-import webview ^
   --hidden-import uvicorn.logging ^
   --hidden-import uvicorn.loops.auto ^
   --hidden-import uvicorn.protocols.http.auto ^

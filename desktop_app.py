@@ -1,13 +1,16 @@
 """Desktop launcher for QUANT — Indian Market Quant Trading Terminal (.exe entry point).
 
-Starts the FastAPI + WebSocket backend (serving the bundled React terminal UI) on a local
-port and opens it cleanly in your browser. Reads optional .env placed next to QUANT.exe.
+Runs the FastAPI + WebSocket backend in the background and opens a SINGLE native desktop
+app window (via pywebview / Edge WebView2) with NO black console window and NO browser tabs.
+Closing the window shuts down the backend cleanly. Reads optional .env next to QUANT.exe.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -20,6 +23,17 @@ def _app_base_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
+
+
+def _setup_windowed_logging(base_dir: Path) -> None:
+    """When packaged with --noconsole, sys.stdout/stderr are None; redirect to quant.log."""
+    log_dir = base_dir / "data" / "runtime"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / "quant.log"
+    if sys.stdout is None:
+        sys.stdout = open(log_file, "a", encoding="utf-8", buffering=1)  # type: ignore[assignment]
+    if sys.stderr is None:
+        sys.stderr = open(log_file, "a", encoding="utf-8", buffering=1)  # type: ignore[assignment]
 
 
 def _load_dotenv_if_present(env_path: Path) -> None:
@@ -47,7 +61,7 @@ def _find_free_port(preferred: int = 8000) -> int:
     return preferred
 
 
-def _wait_for_health(url: str, timeout_s: float = 25.0) -> bool:
+def _wait_for_health(url: str, timeout_s: float = 30.0) -> bool:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         try:
@@ -55,15 +69,40 @@ def _wait_for_health(url: str, timeout_s: float = 25.0) -> bool:
                 if resp.status == 200:
                     return True
         except Exception:
-            time.sleep(0.35)
+            time.sleep(0.25)
     return False
+
+
+def _launch_app_mode_browser(url: str) -> subprocess.Popen | None:
+    """Fallback: open Edge/Chrome in standalone --app mode (single window, no tabs or URL bar)."""
+    candidates = [
+        "msedge",
+        "chrome",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    for exe in candidates:
+        path = shutil.which(exe) if not os.path.isabs(exe) else (exe if os.path.isfile(exe) else None)
+        if path:
+            try:
+                return subprocess.Popen(
+                    [path, f"--app={url}", "--window-size=1440,900", "--disable-extensions"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                continue
+    webbrowser.open(url)
+    return None
 
 
 def main() -> None:
     base_dir = _app_base_dir()
+    _setup_windowed_logging(base_dir)
     _load_dotenv_if_present(base_dir / ".env")
 
-    # Ensure backend package is importable in dev mode
     backend_dir = base_dir / "backend"
     if not getattr(sys, "frozen", False) and backend_dir.is_dir():
         sys.path.insert(0, str(backend_dir))
@@ -75,31 +114,57 @@ def main() -> None:
     import uvicorn
     from app.main import app
 
-    server_config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    server_config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+        access_log=False,
+    )
     server = uvicorn.Server(server_config)
 
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
 
-    print("=" * 60)
-    print("  QUANT — Indian Market Quant Trading Terminal (₹0 Stack)")
-    print("=" * 60)
-    print(f"  Starting engine at {url} ...")
+    print(f"[QUANT] Starting backend at {url} ...")
+    ready = _wait_for_health(health_url, timeout_s=35.0)
+    print(f"[QUANT] Backend ready={ready} | DB={base_dir / 'data' / 'runtime' / 'quant.db'}")
 
-    if _wait_for_health(health_url, timeout_s=30.0):
-        print(f"  READY! Opening {url} in your browser.")
-        print("  Close this window (or press Ctrl+C) to stop QUANT.")
-        print(f"  Data stored safely in: {base_dir / 'data' / 'runtime' / 'quant.db'}")
-        webbrowser.open(url)
-    else:
-        print("  WARNING: Backend took longer than expected to respond.")
-        print(f"  Try opening {url} manually in a few seconds.")
-
+    # 1. Preferred: native single desktop window via pywebview (Edge WebView2, zero Chrome tabs, zero console)
+    opened_native = False
     try:
-        while thread.is_alive():
-            thread.join(timeout=0.5)
+        import webview  # type: ignore[import-not-found]
+
+        window = webview.create_window(
+            title="QUANT — Indian Market Quant Trading Terminal",
+            url=url,
+            width=1460,
+            height=920,
+            min_size=(1024, 680),
+            background_color="#0a0e14",
+        )
+        opened_native = True
+        webview.start(debug=False)
+        del window
+    except Exception as exc:
+        print(f"[QUANT] pywebview unavailable ({exc}); falling back to app-mode window.")
+
+    if opened_native:
+        server.should_exit = True
+        thread.join(timeout=3.0)
+        return
+
+    # 2. Fallback: Edge/Chrome standalone --app window (still NO console window, NO browser tabs)
+    proc = _launch_app_mode_browser(url)
+    try:
+        if proc is not None:
+            proc.wait()
+        else:
+            while thread.is_alive():
+                thread.join(timeout=0.5)
     except KeyboardInterrupt:
-        print("\n  Shutting down QUANT gracefully...")
+        pass
+    finally:
         server.should_exit = True
         thread.join(timeout=3.0)
 
